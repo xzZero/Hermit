@@ -68,7 +68,7 @@ grep -q -- "-passwd" "$LOG" && { echo "FAIL a password was set through argv"; fa
 check grep -qx "/Groups/com.apple.access_ssh GroupMembership _hermit" "$DS"
 check test "$(cat "$base/root/private/var/hermit/.ssh/authorized_keys")" = "restrict,pty $key"
 conf="$base/root/etc/ssh/sshd_config.d/100-hermit.conf"
-check test "$(cat "$conf")" = "$(printf 'Match User _hermit\n\tPasswordAuthentication no\n\tKbdInteractiveAuthentication no\n\tAuthenticationMethods publickey')"
+check test "$(cat "$conf")" = "$(printf 'Match User _hermit\n\tPasswordAuthentication no\n\tKbdInteractiveAuthentication no\n\tAuthenticationMethods publickey\nMatch all')"
 check grep -qx "sshd -t" "$LOG"
 check test "$(cat "$sd/hermit")" = "_hermit ALL=(ALL) NOPASSWD: ALL"
 check test ! -e "$sd/wsm"
@@ -80,7 +80,9 @@ ls -A "$sd" | grep -q hermit-new && { echo "FAIL a .hermit-new file was left"; f
 run idempotent 0 "${key}2" ""
 check test "$(grep -c '^/Users/_hermit UniqueID' "$DS")" = 1
 check test "$(grep -c 'GroupMembership _hermit' "$DS")" = 1
-grep -q "dscl . -create" "$LOG" && { echo "FAIL idempotent: created again"; fail=1; }
+grep "dscl . -create" "$LOG" | grep -vq " Password \*$" && { echo "FAIL idempotent: created again"; fail=1; }
+# Review round 15: no usable password on every run, not only at creation.
+check grep -qx "dscl . -create /Users/_hermit Password \*" "$LOG"
 check grep -q "FakeKeyForTests wsm-runtime2\$" "$base/root/private/var/hermit/.ssh/authorized_keys"
 
 # A key that is not one ssh-ed25519 line: nothing changes.

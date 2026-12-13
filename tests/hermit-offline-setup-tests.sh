@@ -56,7 +56,8 @@ kc() { cat "$DATA/private/etc/kcpassword"; }
 run 1 1
 check "import repair: runs to the end" 'grep -q "wsm-setup: done" "$base/out.log"'
 check "import repair: no dscl password change (it would ask for the old one)" '! grep -q -- "-passwd" "$LOG"'
-check "import repair: account not created again" '! grep -q -- "-create" "$LOG"'
+check "import repair: account not created again" '! grep -- "-create" "$LOG" | grep -vq "_hermit Password \*\$"'
+check "import repair: _hermit has no usable password again" 'grep -q -- "-create /Local/Target/Users/_hermit Password \*" "$LOG"'
 check "import repair: _hermit key and rule refreshed" '[ -s "$DATA/private/var/hermit/.ssh/authorized_keys" ] && [ -s "$DATA/private/etc/sudoers.d/hermit" ]'
 check "import repair: the disk keeps its kcpassword" '[ "$(kc)" = kc-source ]'
 

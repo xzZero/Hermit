@@ -81,5 +81,32 @@ LIPO_ARCHS='x86_64 arm64' run universal "" "" intel_runnable "$base/Xcode.app"
 check test "$rc" = 0
 LIPO_ARCHS='' run unknown "" "" intel_runnable "$base/Xcode.app"
 check test "$rc" = 0
+# Review M-27.5: root installs only its own copy of the user's file: a plain file (no link), in
+# root's work folder, with the SHA-256 hermitd sent. A swapped or changed file is refused.
+check grep -q '^take_input()' "$base/part.sh"
+mkdir -p "$base/inbox" "$base/work"
+printf 'app bytes\n' > "$base/inbox/A.zip"
+sum=$(sha256sum "$base/inbox/A.zip" | cut -d' ' -f1)
+take() {   # <case> <sha> <file>: runs take_input, prints the input path it chose
+    case=$1
+    out=$(work="$base/work" HERMIT_INSTALL_SHA256="$2" WSM_SHA256=sha256sum PATH="$base/bin:$PATH" \
+          sh -c '. "$0"; take_input "$1" && echo "INPUT=$input"' "$base/part.sh" "$3" 2>&1)
+    rc=$?
+}
+take same "$sum" "$base/inbox/A.zip"
+check test "$rc" = 0
+check grep -qx "INPUT=$base/work/A.zip" <<< "$out"
+check cmp -s "$base/inbox/A.zip" "$base/work/A.zip"
+take changed "0000000000000000000000000000000000000000000000000000000000000000" "$base/inbox/A.zip"
+check test "$rc" != 0
+check test ! -e "$base/work/A.zip"
+check grep -q "^ERROR " <<< "$out"
+MSYS=winsymlinks:native ln -s "$base/inbox/A.zip" "$base/inbox/L.zip"
+take link "$sum" "$base/inbox/L.zip"
+check test "$rc" != 0
+check test ! -e "$base/work/L.zip"
+take missing_sum "" "$base/inbox/A.zip"
+check test "$rc" != 0
+
 [ "$fail" = 0 ] && echo "hermit-install-xcode-tests: ok"
 exit $fail
