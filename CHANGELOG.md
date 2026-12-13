@@ -11,6 +11,8 @@ User notes: [docs/release/0.3.3-notes.md](docs/release/0.3.3-notes.md).
 
 ### Build
 
+- `packaging\release-local.ps1`: `-ReimsSource`, `-InnoDir`, `-Strip` and `-Bash` have no
+  machine-specific default any more; each is required and checked before `-OutDir` is created.
 - The release workflow checks `Hermit-Setup-<version>.exe` itself. It installs the Setup exe for
   the runner's user into a temp folder, checks that it put exactly the zip's files there (plus
   `setup\user-path.ps1` and Inno's uninstaller), scans them for secrets and uninstalls it.
