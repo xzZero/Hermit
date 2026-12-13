@@ -470,7 +470,7 @@ const PAGES = [
   { id: "ports", title: "Ports", words: "forwarded ports localhost listen server rules port forwarding tcp udp lan network devices", refresh: () => [refreshHermitConfig().then(refreshPorts), refreshRules()] },
   { id: "storage", title: "Storage", words: "storage location move drive disk size grow capacity free up space shared folders shares drives automount file access full disk", refresh: () => [refreshStorage(), refreshDisk(), refreshShareDrives(), refreshHermitConfig(), refreshFileAccess()] },
   { id: "resources", title: "Resources", words: "memory ram cpu cores processor gpu graphics", refresh: () => [refreshResources(), refreshGpu()] },
-  { id: "interop", title: "Interop", words: "command line interop windows apps code explorer path default user", refresh: () => [refreshHermitConfig()] },
+  { id: "interop", title: "Interop", words: "command line interop windows apps code explorer path default user sudo password root administrator", refresh: () => [refreshHermitConfig()] },
   { id: "devices", title: "Devices", words: "usb iphone ipad bluetooth serial esp32", refresh: () => [refreshUsbDevices()] },
   { id: "instances", title: "macOS instances", words: "instances default versions password account", refresh: () => [refreshInstances()] },
   { id: "developer", title: "Developer", words: "diagnostics diagnostic report logs repair hermitconfig warnings troubleshooting xcode ios simulator", refresh: () => [refreshHermitConfig(), refreshXcode()] },
@@ -1046,7 +1046,7 @@ async function refreshShareDrives() {
 // file-only). The file is read again when a page opens or the window gets focus, so hand edits
 // show; a field with an unsaved edit keeps it and offers the file's value instead.
 const CFG_TOGGLES = { "cfg-automount": "automount.enabled", "cfg-forwarding": "network.localhostForwarding",
-  "cfg-interop": "interop.enabled", "cfg-interop-path": "interop.appendWindowsPath",
+  "cfg-interop": "interop.enabled", "cfg-interop-path": "interop.appendWindowsPath", "cfg-user-sudo": "user.passwordlessSudo",
   "cfg-kb-translate": "keyboard.translateShortcuts", "cfg-kb-capture": "keyboard.captureSystemKeys" };
 const CFG_TEXTS = { "cfg-exclude-ports": "network.excludePorts", "cfg-user-default": "user.default",
   "cfg-proxy-server": "proxy.server", "cfg-proxy-bypass": "proxy.bypass" };
@@ -1082,6 +1082,11 @@ async function refreshHermitConfig() {
   $("cfg-proxy-mode").value = r.values["proxy.mode"];
   $("cfg-proxy-manual").hidden = r.values["proxy.mode"] !== "manual";
   $("cfg-interop-allow").textContent = "Allowed: " + ((r.interop_allow || []).join(", ") || "none");
+  // 0.3.2: off only once Hermit's own login works in macOS (on can always be set again).
+  const sudoLocked = r.privileged_login !== true && r.values["user.passwordlessSudo"] !== false;
+  $("cfg-user-sudo").disabled = sudoLocked;
+  $("cfg-user-sudo-note").textContent = sudoLocked
+    ? "Needs one repair: start macOS once with this Hermit version. If this stays, run hmt --repair for this instance once." : "";
   $("cfg-path").textContent = r.path || "—";
   const warnings = r.warnings || [];
   $("cfg-warnings").textContent = warnings.length ? "Problems in .hermitconfig, defaults used: " + warnings.join("; ") : "";

@@ -210,7 +210,7 @@ Open Hermit from the Start menu or the notification-area icon. The pages are:
 | Ports | Manual port forwarding rules, and the list of automatically forwarded ports. |
 | Storage | Storage location and **Move…**, disk size, largest disk size, **Free up space**, shared folders, file access. |
 | Resources | Memory, CPU cores, GPU (Graphics). |
-| Interop | Open Windows apps from macOS, the allowed apps, Windows apps on the macOS PATH, default macOS user. |
+| Interop | Open Windows apps from macOS, the allowed apps, Windows apps on the macOS PATH, default macOS user, passwordless sudo for the macOS user. |
 | Devices | USB devices (experimental). |
 | macOS instances | The installed instances and macOS versions, the runtime password. |
 | Developer | Diagnostic report, Repair the runtime, `.hermitconfig`. |
@@ -321,7 +321,7 @@ Delete these yourself if you do not need them. The macOS disk can be larger than
 
 ## Known limits
 
-- **Admin rights in macOS.** Hermit's macOS user can run admin commands (`sudo`) without a password. Hermit relies on this for setup, `hmt -u root`, app installs and developer tools. So treat apps you install in macOS like apps on your PC: any of them can act as admin inside macOS. A separate Hermit admin login is planned.
+- **Admin rights in macOS.** By default, Hermit's macOS user can run admin commands (`sudo`) without a password, so any app you run in macOS can act as admin inside macOS. Treat apps you install there like apps on your PC. To stop this, turn off Settings > Interop > **Passwordless sudo for the macOS user** (`[user] passwordlessSudo = false` in `.hermitconfig`). `sudo` in a Mac Terminal then asks for the runtime password (Settings > macOS instances). Hermit's own work (setup, `hmt -u root`, app installs, developer tools, shutdown) uses a separate hidden Hermit login that only Hermit's key on your PC can use, so it keeps working. A macOS set up with Hermit 0.3.1 or earlier gets this login at its first start with 0.3.2. Until it has it, the switch stays on and shows "Needs one repair"; if that stays after a start, run `hmt --repair <name>` once.
 
 ## Troubleshooting
 

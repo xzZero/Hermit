@@ -10,7 +10,6 @@
 namespace hermit {
 namespace {
 
-constexpr const wchar_t* kDestination = L"wsm@127.0.0.1";   // the existing guest user (G1)
 constexpr DWORD kSideCallMs = 5000;                          // stop and probe calls
 
 std::wstring widen(const std::string& s) {
@@ -91,7 +90,7 @@ BOOL create_ssh_process(const wsm::runtime::GuestSsh& g, std::wstring& line, BOO
 int side_call(const wsm::runtime::GuestSsh& g, const std::string& remote) {
     std::vector<std::wstring> argv = {g.ssh_exe.wstring(), L"-T", L"-n"};
     for (auto& o : wsm::runtime::guest_ssh_options(g)) argv.push_back(std::move(o));
-    argv.insert(argv.end(), {L"--", kDestination, widen(remote)});
+    argv.insert(argv.end(), {L"--", g.login, widen(remote)});
     std::wstring line = wsm::runtime::windows_command_line(argv);
     STARTUPINFOW si{};
     si.cb = sizeof(si);
@@ -125,7 +124,7 @@ std::vector<std::wstring> session_argv(const wsm::runtime::GuestSsh& g, Mode mod
     std::vector<std::wstring> argv = {g.ssh_exe.wstring(), mode == Mode::Pty ? L"-tt" : L"-T"};
     for (auto& o : wsm::runtime::guest_ssh_options(g)) argv.push_back(std::move(o));
     // "--" ends ssh's options, so neither the destination nor the command is read as one.
-    argv.insert(argv.end(), {L"--", kDestination, widen(remote_command)});
+    argv.insert(argv.end(), {L"--", g.login, widen(remote_command)});   // wsm, the existing guest user (G1), by default
     return argv;
 }
 

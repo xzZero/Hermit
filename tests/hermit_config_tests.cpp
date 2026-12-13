@@ -44,6 +44,12 @@ int main() {
     CHECK(d.interop_allow == std::vector<std::string>({"code", "explorer"}));
     CHECK(d.network_exclude_ports.empty());
     CHECK(d.user_default == "wsm");
+    // 0.3.2 (L-4.1/L-9.1): the macOS user's passwordless sudo, on by default, settable from the Manager.
+    CHECK(d.user_passwordless_sudo);
+    CHECK(!wsm::runtime::parse_hermit_config("[user]\npasswordlessSudo = false\n").user_passwordless_sudo);
+    CHECK(has_warning(wsm::runtime::parse_hermit_config("[user]\npasswordlessSudo = no\n").warnings,
+                      "user.passwordlessSudo: 'no' is not true or false"));
+    CHECK(wsm::runtime::find_settable_key("user.passwordlessSudo") && wsm::runtime::find_settable_key("user.passwordlessSudo")->now);
     CHECK(!d.interop_git_credentials);   // P4 E3 (D-8, Q-P4-3): off unless the user turns it on
     CHECK(d.warnings.empty());
     CHECK(parse_hermit_config("[interop]\ngitCredentials = true\n").interop_git_credentials);

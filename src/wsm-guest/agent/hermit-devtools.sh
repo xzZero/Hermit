@@ -1,7 +1,7 @@
 #!/bin/sh
 # Hermit developer tools (P4 D1): the Xcode Command Line Tools and MacPorts (L-405: from 0.2.0
-# MacPorts replaces Homebrew, which refuses Intel Macs). hermitd runs this as the runtime user with
-# "sh -s"; the variables below come first on stdin (devtools.hpp).
+# MacPorts replaces Homebrew, which refuses Intel Macs). hermitd runs this as root (its privileged
+# login, 0.3.2) with "sh -s"; the variables below come first on stdin (devtools.hpp).
 #
 #   HERMIT_ACCEPT_LICENSE   must be "yes": installing the Command Line Tools accepts Apple's
 #                          "Xcode and Apple SDKs Agreement" (hmt --devtools --accept-license)
