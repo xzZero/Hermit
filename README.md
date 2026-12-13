@@ -13,20 +13,19 @@ Hermit runs macOS in a virtual machine on your Windows PC and shows each Mac app
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/hermit-terminal.png" alt="The macOS Terminal app in its own window on Windows" width="560">
   <img src="assets/screenshots/hermit-calculator.png" alt="The macOS Calculator app in its own window on Windows" width="150">
 </p>
 
-The Hermit window (top) lists your Mac apps. Each Mac app, such as Terminal or Calculator, opens in its own window on the Windows desktop.
+The Hermit window (top) lists your Mac apps. Each Mac app, such as Calculator, opens in its own window on the Windows desktop.
 
 ## Features
 
 - **Mac apps as Windows windows.** Each Mac app window is its own Windows window, with a taskbar button.
 - **Start menu and taskbar.** Installed Mac apps get Start menu and desktop shortcuts. You can pin them to the taskbar.
 - **Clipboard.** Text copy and paste works both ways. Text that Windows password managers mark as private stays on Windows.
-- **Keyboard.** Ctrl acts as Command by default, or choose a Mac-style layout. Each modifier key can be remapped.
-- **Shared folders.** Windows folders appear in macOS under `~/Windows`. A `Hermit-share` folder is shared by default.
-- **Terminal.** `hmt` runs macOS commands from PowerShell or Command Prompt, or opens a macOS shell, like `wsl`. `hmt --integrate` adds a **Hermit (macOS)** Windows Terminal profile and an `ssh hermit` entry. `hmt` also converts paths and manages, exports, snapshots and resizes instances.
+- **Keyboard.** Ctrl acts as Command by default, or choose a Mac-style layout. Each modifier key can be remapped. F13 to F24 and the Menu key reach macOS.
+- **Shared folders.** Windows folders appear in macOS under `~/Windows`. A `Hermit-share` folder is shared by default. Paths longer than 260 characters work, also when Windows' long-path setting is off.
+- **Terminal.** `hmt` runs macOS commands from PowerShell or Command Prompt, or opens a macOS shell, like `wsl`. `hmt --integrate` adds a **Hermit (macOS)** Windows Terminal profile and an `ssh hermit` entry. `hmt` also converts paths and manages, exports, snapshots and resizes instances. `hmt --import-in-place` uses an existing VM folder where it is.
 - **macOS versions.** macOS Tahoe is supported and is what the setup window installs. Sonoma and Sequoia can be installed with `hmt --install --version` and are experimental.
 - **Developer tools.** `hmt --devtools` installs the Xcode Command Line Tools and MacPorts. `hmt --xcode-install` installs Xcode from Apple's `.xip`.
 - **iOS Simulator (experimental).** The `hmt-sim` command in macOS drives the iOS Simulator once Xcode is installed.
