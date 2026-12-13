@@ -572,6 +572,14 @@ static int run(const std::filesystem::path& root_path, const std::filesystem::pa
         CHECK(post("/api/instances/export", R"({"name":"sonoma","file":"relative.tar"})").status == 400);
         CHECK(post("/api/instances/import", R"({"name":"sonoma","file":"C:\\x.tar"})").status == 409);   // name taken
         CHECK(post("/api/instances/import-in-place", R"({"name":"new-1","dir":"C:\\no-such-hermit-dir"})").status == 400);
+        // An import not yet repaired is refused at once, not after hmt's 10-minute wait for its guest.
+        const auto needs_repair = runtime.current().config_dir() / "needs-repair";
+        std::ofstream(needs_repair) << "";
+        auto start = post("/api/vm/start", "{}");
+        CHECK(start.status == 409);
+        CHECK(start.body.find(runtime.current().name + " was imported and needs one repair first: run hmt --repair " +
+                              runtime.current().name) != std::string::npos);
+        fs::remove(needs_repair);
     }
     {   // P3 R3: the GPU choice, from reims-ctl's list (the fake lists two); applied at the next start.
         auto post = [&](const std::string& body) { return router.dispatch(req("POST", "/api/settings/gpu", with(H, json_ct), body)); };
