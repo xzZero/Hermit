@@ -147,6 +147,14 @@ add_test(NAME hermit_cli_product_version
     COMMAND powershell -NoProfile -Command
     "$i = (Get-Item -LiteralPath '$<TARGET_FILE:hermit>').VersionInfo; $n = '{0}.{1}.{2}' -f $i.FileMajorPart, $i.FileMinorPart, $i.FileBuildPart; if ($i.ProductVersion -ne '${WSM_VERSION_LABEL}' -or $n -ne '${PROJECT_VERSION}' -or $i.FilePrivatePart -ne 0) { Write-Host \"ProductVersion '$($i.ProductVersion)', file version $n.$($i.FilePrivatePart), expected '${WSM_VERSION_LABEL}' and ${PROJECT_VERSION}.0\"; exit 1 }")
 
+# L-113: every Hermit program embeds hermit.manifest (long paths, UTF-8 code page). The manifest
+# resource is plain UTF-8 text inside the exe, so a byte search finds it.
+foreach(t hermit wsm wsmd WsmManager wsmlaunch)
+    add_test(NAME hermit_manifest_${t}
+        COMMAND powershell -NoProfile -Command
+        "$s = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes('$<TARGET_FILE:${t}>')); if ($s -notmatch '<longPathAware[^>]*>true</longPathAware>' -or $s -notmatch '<activeCodePage[^>]*>UTF-8</activeCodePage>') { Write-Host '$<TARGET_FILE_NAME:${t}> does not embed hermit.manifest (longPathAware, activeCodePage UTF-8)'; exit 1 }")
+endforeach()
+
 # P3 M3.6-F G2: the QEMU ship gate refuses an unpatched or unpinned QEMU.
 add_test(NAME hermit_qemu_gate_tests
     COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File "${PROJECT_SOURCE_DIR}/packaging/tests/qemu-gate-tests.ps1")
@@ -339,7 +347,7 @@ target_link_libraries(hermit_clipboard_tests PRIVATE wsm-services)
 add_test(NAME hermit_clipboard_tests COMMAND hermit_clipboard_tests)
 
 add_executable(hermit_updater_tests hermit_updater_tests.cpp)
-target_link_libraries(hermit_updater_tests PRIVATE wsm-appman)
+target_link_libraries(hermit_updater_tests PRIVATE wsm-appman tweetnacl)
 add_test(NAME hermit_updater_tests COMMAND hermit_updater_tests)
 
 add_executable(hermit_app_registry_json_tests hermit_app_registry_json_tests.cpp)

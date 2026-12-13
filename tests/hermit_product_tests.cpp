@@ -1,8 +1,7 @@
 // Hermit must install and run beside WSM: pins the product identifiers, the version, the
-// WSM-data isolation of the root resolver and the disabled updater.
+// WSM-data isolation of the root resolver and the update feed.
 #include "wsm/paths.hpp"
 #include "wsm/product.hpp"
-#include "wsm/updater.hpp"
 #include "wsm/version.hpp"
 
 #include <cstdlib>
@@ -26,8 +25,10 @@ int main() {
     CHECK(wsm::product::kApiPort == 17621);
     // The full release version (WSM_VERSION_LABEL, e.g. 0.1.0-beta.1), not only project(VERSION).
     CHECK(std::string(wsm::kWsmVersion) == WSM_TEST_VERSION_LABEL);
-    CHECK(std::string(wsm::kWsmVersion).rfind("0.3.1", 0) == 0);   // project(VERSION), the label's default
-    CHECK(!wsm::product::kUpdaterEnabled);
+    CHECK(std::string(wsm::kWsmVersion).rfind("0.3.2", 0) == 0);   // project(VERSION), the label's default
+    // Updates come from Hermit's own releases only, pre-releases included (L-115).
+    CHECK(std::string(wsm::product::kUpdateFeed) == "/repos/xzZero/Hermit/releases?per_page=30");
+    CHECK(std::string(wsm::product::kReleaseDownloadPrefix) == "https://github.com/xzZero/Hermit/releases/download/");
     CHECK(std::wstring(wsm::product::kUserCliExe) == L"hmt.exe");   // Hermit 0.3.0; never "hermit" (Cash App's CLI)
     CHECK(std::string(wsm::product::kPathToolName) == "hmtpath");
 
@@ -61,11 +62,6 @@ int main() {
     CHECK(!threw);
     if (GetACP() != CP_UTF8) CHECK(fallback.size() > 7 && fallback.compare(fallback.size() - 7, 7, "\\Hermit") == 0);
 
-    // The disabled gate is the first statement of the check, so nothing touches the network.
-    wsm::runtime::Updater updater((fs::temp_directory_path() / "hermit-product-test-updater").string());
-    updater.check_async();
-    CHECK(updater.state().error == "Updates are disabled in this build.");
-    CHECK(!updater.state().checking);
     std::cout << "hermit_product_tests passed\n";
     return 0;
 }

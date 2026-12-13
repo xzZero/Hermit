@@ -15,7 +15,7 @@
 #   - Tests: the full ctest suite (owner policy: ctest 100 %), not release.yml's -R subset.
 #   - QEMU: not a rebuild. qemu-manifest.json's provenance picks exactly one source (owner
 #     2026-12-10): a runner pin takes -QemuArtifact, the runner artifact backed up in
-#     H:\Hermit-artifacts\<run id>\ (the run one of source_runs; its SHA256SUMS is checked); a local
+#     <artifacts>\<run id>\ (the run one of source_runs; its SHA256SUMS is checked); a local
 #     pin takes -QemuDir, the staged local build. The other parameter is refused.
 #   - reims-ctl and reims-util: not a rebuild either; -ReimsTools, the reims-tools artifact of a
 #     qemu-build.yml run (L-810), backed up like the QEMU artifact. The GPU option ROM and kexts:
@@ -24,12 +24,14 @@
 #     pins as release.yml's. Never run WSM-Setup here: a silent install rewrites the owner's WSM.
 #   - Inno Setup: the per-user copy in -InnoDir (installed from the pinned installer), its ISCC.exe,
 #     ISCmplr.dll and ISPP.dll pinned by SHA-256, not a fresh silent install.
+#   - Signing: release.yml's sign job (environment release-signing) adds SHA256SUMS-<v>.txt.sig to
+#     the draft. Nothing here signs; the last step prints the offline signing commands (L-115).
 #   - The draft is not created, only printed.
 #
 # -DryRun runs every check (export, version, WebView2, configure, build, ctest, QEMU, reims, Inno
 # Setup) and stops before packaging. Builds run at below-normal priority.
 # Run it from cmd or Windows PowerShell 5.1, not pwsh (release.yml's PSModulePath note):
-#   powershell -NoProfile -ExecutionPolicy Bypass -File packaging\release-local.ps1 -Version 0.1.0-alpha.2 -OutDir H:\Hermit-release\0.1.0-alpha.2-build -QemuArtifact H:\Hermit-artifacts\48134125829\qemu-reims-b9d03e5ea13c40da89cf3070835a544d74c55877 -ReimsTools H:\Hermit-artifacts\48134125829\reims-tools-b9d03e5ea13c40da89cf3070835a544d74c55877 -InnoInstaller <downloaded innosetup-6.7.1.exe> -GplCache <GPL source cache folder> > H:\Hermit-release\0.1.0-alpha.2-build.log 2>&1
+#   powershell -NoProfile -ExecutionPolicy Bypass -File packaging\release-local.ps1 -Version 0.1.0-alpha.2 -OutDir <new folder> -QemuArtifact <artifacts>\<run id>\qemu-reims-<rev> -ReimsTools <artifacts>\<run id>\reims-tools-<rev> -ReimsSource <WSM 0.2.6 copy> -InnoInstaller <downloaded innosetup-6.7.1.exe> -InnoDir <Inno Setup folder> -Strip <llvm-strip.exe> -Bash <Git bash.exe> -GplCache <GPL source cache folder> > <new folder>.log 2>&1
 # With a local pin, -QemuDir <staged local QEMU folder> instead of -QemuArtifact.
 param(
     [Parameter(Mandatory = $true)][string]$Version,
@@ -38,11 +40,11 @@ param(
     [string]$QemuArtifact,
     [string]$QemuDir,
     [string]$ReimsTools,
-    [string]$ReimsSource = 'H:\software\WSM',
-    [string]$InnoDir = 'H:\Tools\InnoSetup6.7.1',
+    [string]$ReimsSource,
+    [string]$InnoDir,
     [string]$InnoInstaller,
-    [string]$Strip = 'H:\Tools\msys64\clang64\bin\llvm-strip.exe',
-    [string]$Bash = 'F:\Program Files\Git\bin\bash.exe',
+    [string]$Strip,
+    [string]$Bash,
     [string]$GplCache,
     [int]$Jobs = [Math]::Max(1, [int]([Environment]::ProcessorCount / 2)),
     [switch]$DryRun
@@ -56,6 +58,10 @@ $ProgressPreference = 'SilentlyContinue'
 if (-not $InnoInstaller) { throw '-InnoInstaller is required: the downloaded Inno Setup installer (INNO_SETUP_URL below), checked against its pinned SHA-256' }
 if (-not (Test-Path -LiteralPath $InnoInstaller -PathType Leaf)) { throw "-InnoInstaller $InnoInstaller does not exist" }
 if (-not $GplCache) { throw '-GplCache is required: a folder outside every checkout that keeps the downloaded GPL source archives between releases' }
+if (-not $ReimsSource) { throw '-ReimsSource is required: the read-only copy of the installed WSM 0.2.6 that holds the GPU option ROM and kexts' }
+if (-not $InnoDir) { throw '-InnoDir is required: the per-user Inno Setup 6.7.1 folder installed from -InnoInstaller' }
+if (-not $Strip) { throw '-Strip is required: llvm-strip.exe' }
+if (-not $Bash) { throw '-Bash is required: Git for Windows bash.exe, for the bash tests' }
 
 # Pinned inputs. release-drift-tests.ps1 checks the first two against release.yml's env.
 # INNO_SETUP_URL: where -InnoInstaller came from.
@@ -119,7 +125,7 @@ PS51 'fetch-webview2.ps1' (Join-Path $src 'scripts\fetch-webview2.ps1') @('-Dest
 # Deviation: WSM_TEST_BASH names this PC's bash (the runner finds C:\Program Files\Git).
 # Deviation: WSM_VERSION_LABEL is the checked -Version, so the binaries show the installer's version.
 Step 'Configure'
-Exec 'configure' { cmake -S $src -B $build -G "Visual Studio 17 2022" -A x64 -DWSM_REQUIRE_BASH_TESTS=ON "-DWSM_TEST_BASH=$Bash" "-DWSM_VERSION_LABEL=$v" }
+Exec 'configure' { cmake -S $src -B $build -G "Visual Studio 17 2022" -A x64 -DWSM_REQUIRE_BASH_TESTS=ON -DHERMIT_REQUIRE_RELEASE_KEY=ON "-DWSM_TEST_BASH=$Bash" "-DWSM_VERSION_LABEL=$v" }
 
 # Deviation: -Jobs (half the cores by default) keeps the PC usable.
 Step 'Build native targets'
@@ -210,8 +216,12 @@ PS51 'verify-release.ps1' (Join-Path $src 'packaging\verify-release.ps1') @('-Di
 
 # Deviation: never uploads. The coordinator runs this command (owner approval per release).
 Step 'Create draft release'
-$notes = "Draft built locally by packaging/release-local.ps1 from $sha. Review the assets, docs/LEGAL.md sign-off and THIRD_PARTY_NOTICES.md before publishing. Hermit-$v-gpl-sources.zip is the corresponding source for the GPL/LGPL runtime components; see its SOURCES.txt."
+$notes = "Draft built locally by packaging/release-local.ps1 from $sha. Review the assets, docs/LEGAL.md sign-off and THIRD_PARTY_NOTICES.md before publishing. Hermit-$v-gpl-sources.zip is the corresponding source for the GPL/LGPL runtime components; see its SOURCES.txt. The sign job adds SHA256SUMS-$v.txt.sig; without it Hermit's updater does not offer this release."
 $pre = if ($v -match '-') { ' --prerelease' } else { '' }
 $list = ("Hermit-$v-win64.zip", "Hermit-Setup-$v.exe", "Hermit-$v-gpl-sources.zip", "SHA256SUMS-$v.txt" | ForEach-Object { '"{0}"' -f (Join-Path $assets $_) }) -join ' '
 Write-Host "Assets ready in $assets. Not uploaded. Draft command (push $sha first):"
 Write-Host "gh release create `"v$v`" $list --draft$pre --target $sha --title `"Hermit $v`" --notes `"$notes`""
+# Deviation (L-115): no sign job here. Without SHA256SUMS-<v>.txt.sig no Hermit offers the update.
+Write-Host "Then sign offline with the release private key (OpenSSL 3), on the PC that holds it:"
+Write-Host "  openssl pkeyutl -sign -rawin -inkey <release-key.pem> -in SHA256SUMS-$v.txt -out sig.bin"
+Write-Host "  base64 -w0 sig.bin > SHA256SUMS-$v.txt.sig && gh release upload `"v$v`" SHA256SUMS-$v.txt.sig"

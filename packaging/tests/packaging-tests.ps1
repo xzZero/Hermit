@@ -202,6 +202,11 @@ try {
     $iss = $issLines -join "`n"
     Check 'Hermit has its own AppId' ($iss -match '(?m)^  #define AppIdValue "\{\{8E18E157-9E51-412E-89D5-F093BC18D596\}"$')
     Check 'setup deletes nothing at install' (-not ($iss -match '(?m)^\[InstallDelete\]'))
+    # L-115: hermitd's updater starts setup with /HERMITUPDATE=1; only then is "Launch Hermit" ticked.
+    Check 'updater runs tick Launch Hermit, other runs leave it unticked' (
+        $iss -match "(?m)^function FromHermitUpdate: Boolean;\s*\r?\nbegin\s*\r?\n  Result := ExpandConstant\('\{param:HERMITUPDATE\|0\}'\) = '1';" -and
+        $iss -match '(?m)^Filename: "\{app\}\\bin\\HermitManager\.exe"; Description: "Launch Hermit"; Flags: nowait postinstall skipifsilent unchecked; Check: not FromHermitUpdate$' -and
+        $iss -match '(?m)^Filename: "\{app\}\\bin\\HermitManager\.exe"; Description: "Launch Hermit"; Flags: nowait postinstall skipifsilent; Check: FromHermitUpdate$')
     Check 'shortcuts start HermitManager.exe' ($iss -match '(?m)^Name: "\{autoprograms\}\\Hermit"; Filename: "\{app\}\\bin\\HermitManager\.exe"')
     foreach ($n in 'hermitd', 'HermitManager', 'hermitdbg', 'hermitlaunch', 'hmt') {
         Check "setup closes and waits for $n.exe" ($iss -match "Name=`"$n.exe`"" -and $iss -match "TargetBin \+ '$($n.ToLowerInvariant()).exe'" -and
@@ -230,25 +235,30 @@ try {
     Check 'release.yml passes --prerelease as one argument' ($yml.Contains("`$pre = @(if (`$v -match '-') { '--prerelease' })"))
     Check 'release-local.ps1 checks $v before it configures' ($rl.IndexOf('$v -ne $cmake -and') -ge 0 -and $rl.IndexOf('$v -ne $cmake -and') -lt $rl.IndexOf("Step 'Configure'"))
 
-    # -InnoInstaller and -GplCache have no machine-specific default: without one the script stops at
-    # once with a message naming the parameter, before it creates -OutDir.
+    # No parameter has a machine-specific default (no drive-letter path in the param block): without
+    # one the script stops at once with a message naming the parameter, before it creates -OutDir.
     # Continue: PowerShell 5.1 turns the child's stderr into a terminating error under Stop.
     $ErrorActionPreference = 'Continue'
     $rlScript = Join-Path $packaging 'release-local.ps1'
+    $rlParams = [regex]::Match((Get-Content -LiteralPath $rlScript -Raw), '(?s)\nparam\((.*?)\n\)').Groups[1].Value
+    Check 'release-local.ps1 has no drive-letter default' ($rlParams -and $rlParams -notmatch "=\s*'[A-Za-z]:\\")
     $rlInno = Join-Path $tmp 'rl-innosetup.exe'
     [IO.File]::WriteAllBytes($rlInno, [byte[]](1))
-    foreach ($case in @(
-            @{ Name = 'InnoInstaller'; Args = @('-GplCache', (Join-Path $tmp 'rl-gpl')) },
-            @{ Name = 'GplCache'; Args = @('-InnoInstaller', $rlInno) })) {
-        $rlOut = Join-Path $tmp "rl-out-$($case.Name)"
-        $rlArgs = $case.Args
+    $rlAll = [ordered]@{
+        InnoInstaller = $rlInno; GplCache = (Join-Path $tmp 'rl-gpl'); ReimsSource = $tmp; InnoDir = $tmp
+        Strip = $rlInno; Bash = $rlInno
+    }
+    foreach ($name in @($rlAll.Keys)) {
+        $rlOut = Join-Path $tmp "rl-out-$name"
+        $rlArgs = @(foreach ($k in $rlAll.Keys) { if ($k -ne $name) { "-$k"; $rlAll[$k] } })
         $text = & powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $rlScript -Version 0.0.0 -OutDir $rlOut @rlArgs 2>&1 | Out-String
         $code = $LASTEXITCODE
-        Check "release-local.ps1 without -$($case.Name) stops with a clear error" (
-            $code -ne 0 -and $text -match "-$($case.Name) is required" -and -not (Test-Path -LiteralPath $rlOut))
+        Check "release-local.ps1 without -$name stops with a clear error" (
+            $code -ne 0 -and $text -match "-$name is required" -and -not (Test-Path -LiteralPath $rlOut))
     }
     $rlOut = Join-Path $tmp 'rl-out-missing'
-    $text = & powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $rlScript -Version 0.0.0 -OutDir $rlOut -InnoInstaller (Join-Path $tmp 'no-such.exe') -GplCache (Join-Path $tmp 'rl-gpl') 2>&1 | Out-String
+    $rlArgs = @(foreach ($k in $rlAll.Keys) { "-$k"; if ($k -eq 'InnoInstaller') { Join-Path $tmp 'no-such.exe' } else { $rlAll[$k] } })
+    $text = & powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $rlScript -Version 0.0.0 -OutDir $rlOut @rlArgs 2>&1 | Out-String
     Check 'release-local.ps1 refuses an -InnoInstaller that does not exist' (
         $LASTEXITCODE -ne 0 -and $text -match 'no-such\.exe does not exist' -and -not (Test-Path -LiteralPath $rlOut))
     $ErrorActionPreference = 'Stop'

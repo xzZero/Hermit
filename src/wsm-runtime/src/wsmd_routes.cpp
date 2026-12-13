@@ -1851,17 +1851,27 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
     }, kDefault, false, false});
 
     r.add({"POST", "/api/update/check", [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        ctx.updater.check_async();
-        resp = http_response(200, "OK", "{\"ok\":true}");
-        return resp;
+        ctx.updater.check_async(true);
+        return wsm::http::json_response(200, json{{"ok", true}});
     }, kDefault, true, false});
 
-    r.add({"POST", "/api/update/auto", [&ctx](const HttpRequest& req, const json& j) {
-        HttpResponse resp;
-        ctx.updater.set_automatic(j.at("enabled").get<bool>());
-        resp = http_response(200, "OK", "{\"ok\":true}");
-        return resp;
+    // L-115: {"auto_check": bool} and/or {"prereleases": bool}.
+    r.add({"POST", "/api/update/settings", [&ctx](const HttpRequest& req, const json& j) {
+        const bool a = j.contains("auto_check"), p = j.contains("prereleases");
+        if ((!a && !p) || (a && !j["auto_check"].is_boolean()) || (p && !j["prereleases"].is_boolean()))
+            return wsm::http::json_response(400, {{"ok", false}, {"error", "Send auto_check or prereleases as true or false."}});
+        bool ok = true;
+        if (a) ok = ctx.updater.set_auto_check(j["auto_check"].get<bool>()) && ok;
+        if (p) ok = ctx.updater.set_prereleases(j["prereleases"].get<bool>()) && ok;
+        if (!ok) return wsm::http::json_response(500, {{"ok", false}, {"error", "Hermit couldn't save the update setting."}});
+        return wsm::http::json_response(200, json{{"ok", true}});
+    }, kDefault, true, false});
+
+    // L-115: "Skip this version": {"version": "0.3.1"}.
+    r.add({"POST", "/api/update/skip", [&ctx](const HttpRequest& req, const json& j) {
+        const std::string version = j.contains("version") && j["version"].is_string() ? j["version"].get<std::string>() : "";
+        if (!ctx.updater.skip(version)) return wsm::http::json_response(400, {{"ok", false}, {"error", "That isn't a Hermit version."}});
+        return wsm::http::json_response(200, json{{"ok", true}});
     }, kDefault, true, false});
 
     // No update known: answer before anything is shut down or a job starts (TD-21).
