@@ -146,13 +146,20 @@ int main() {
                                              {176,306,877,499,8,2518}, {830,212,260,274,11,0}};
         CHECK(!visible_title_point(tahoe[2], tahoe, 2560, 1440));
         CHECK(!visible_title_point(tahoe[1], tahoe, 2560, 1440));
-        // hmt-raise's answer (the last "hmt-raise: " line; other shell output may come before it).
-        CHECK(parse_guest_raise("hmt-raise: ok\n") == GuestRaise::Raised);
-        CHECK(parse_guest_raise("noise\nhmt-raise: noperm\n") == GuestRaise::NoPermission);
-        CHECK(parse_guest_raise("hmt-raise: missed\n") == GuestRaise::Failed);
-        CHECK(parse_guest_raise("hmt-raise: \n") == GuestRaise::Failed);   // an old guest without the helper
-        CHECK(parse_guest_raise("") == GuestRaise::Failed);
-        CHECK(parse_guest_raise("hmt-raise: okay\n") == GuestRaise::Failed);
+        // hmt-raise's answer (the last "hmt-raise: " line; other shell output may come before it),
+        // tied to its request by the request's nonce (L-4.1, L-4.2).
+        const std::string n = "0123456789abcdef0123456789abcdef";
+        CHECK(parse_guest_raise("hmt-raise: " + n + " ok\n", n) == GuestRaise::Raised);
+        CHECK(parse_guest_raise("noise\nhmt-raise: " + n + " noperm\n", n) == GuestRaise::NoPermission);
+        CHECK(parse_guest_raise("hmt-raise: " + n + " missed\n", n) == GuestRaise::Failed);
+        CHECK(parse_guest_raise("hmt-raise: \n", n) == GuestRaise::Failed);   // an old guest without the helper
+        CHECK(parse_guest_raise("", n) == GuestRaise::Failed);
+        CHECK(parse_guest_raise("hmt-raise: " + n + " okay\n", n) == GuestRaise::Failed);
+        // An answer without this request's nonce (an older run's, or written by another process) is no answer.
+        CHECK(parse_guest_raise("hmt-raise: ok\n", n) == GuestRaise::Failed);
+        CHECK(parse_guest_raise("hmt-raise: ffffffffffffffffffffffffffffffff ok\n", n) == GuestRaise::Failed);
+        CHECK(parse_guest_raise("hmt-raise:  ok\n", "") == GuestRaise::Failed);
+        CHECK(parse_guest_raise("hmt-raise: " + n + "ok\n", n) == GuestRaise::Failed);
         // Anything but a raise falls back to raising the app as before; "no permission" shows the
         // Accessibility hint once, never again.
         bool hint_shown = false;
@@ -184,17 +191,17 @@ int main() {
     CHECK(gui_open_command("com.apple.Safari").find("asuser") != std::string::npos);
     CHECK(gui_open_command("/Applications/Alice's App.app").find("'\\''") != std::string::npos);
     {   // hmt-raise goes through LaunchServices (its own Accessibility permission), waits for it, in the background.
-        const std::string c = guest_raise_command(2518, 57);
+        const std::string c = guest_raise_command(2518, 57, "0123456789abcdef0123456789abcdef");
         CHECK(c.find("asuser") != std::string::npos);
         CHECK(c.find("/usr/bin/open -W -g '/usr/local/hermit/libexec/hmt-raise.app'") != std::string::npos);
-        CHECK(c.find("echo '2518 57' > \"$d/raise.req\"") != std::string::npos);
+        CHECK(c.find("echo '2518 57 0123456789abcdef0123456789abcdef' > \"$d/raise.req\"") != std::string::npos);
         CHECK(c.find("rm -f \"$d/raise.out\"") < c.find("/usr/bin/open"));   // never an old answer
         CHECK(c.find("hmt-raise: ") != std::string::npos);
         CHECK(c.find("TCC") == std::string::npos && c.find("tccutil") == std::string::npos);
         // L-604: Close of a window with no visible title spot asks hmt-raise to close it by number
         // (AXPress on its close button); a plain raise request stays "<pid> <wid>".
-        const std::string closing = guest_raise_command(2518, 57, true);
-        CHECK(closing.find("echo '2518 57 close' > \"$d/raise.req\"") != std::string::npos);
+        const std::string closing = guest_raise_command(2518, 57, "0123456789abcdef0123456789abcdef", true);
+        CHECK(closing.find("echo '2518 57 0123456789abcdef0123456789abcdef close' > \"$d/raise.req\"") != std::string::npos);
         CHECK(closing.find("/usr/bin/open -W -g '/usr/local/hermit/libexec/hmt-raise.app'") != std::string::npos);
         CHECK(c.find(" close'") == std::string::npos);
         // The close request runs through the same queue and answers as a raise; only "ok" means closed.

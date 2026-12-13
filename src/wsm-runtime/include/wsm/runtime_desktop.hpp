@@ -54,11 +54,13 @@ inline std::string gui_open_command(const std::string& app, const std::string& f
 // Stacked windows: hmt-raise (hermit-guest-setup.sh builds it) brings window wid of pid to the
 // front through Accessibility. Opened by LaunchServices, so macOS keeps that permission for
 // hmt-raise itself, not for ssh; -W waits until it quits, -g keeps it in the background. Prints
-// "hmt-raise: <answer>" (parse_guest_raise); an old answer is removed first. close (L-604): it
-// then presses that window's close button.
-inline std::string guest_raise_command(uint32_t pid, uint32_t wid, bool close = false) {
+// "hmt-raise: <nonce> <answer>" (parse_guest_raise); an old answer is removed first. nonce: hex,
+// new per request, echoed by hmt-raise so an older run's answer is never taken for this one. It
+// does not authenticate the caller: any process of the guest user can read raise.req. close
+// (L-604): it then presses that window's close button.
+inline std::string guest_raise_command(uint32_t pid, uint32_t wid, const std::string& nonce, bool close = false) {
     return "d=~/Library/Caches/Hermit; mkdir -p \"$d\" && rm -f \"$d/raise.out\" && echo '" + std::to_string(pid) + " " +
-           std::to_string(wid) + (close ? " close" : "") + "' > \"$d/raise.req\" && " +
+           std::to_string(wid) + " " + nonce + (close ? " close" : "") + "' > \"$d/raise.req\" && " +
            gui_open_command("/usr/local/hermit/libexec/hmt-raise.app", "-W -g ") +
            "; echo \"hmt-raise: $(head -n 1 \"$d/raise.out\" 2>/dev/null)\"";
 }

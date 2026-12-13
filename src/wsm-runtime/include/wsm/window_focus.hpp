@@ -52,13 +52,14 @@ struct RaiseRequest {
 inline bool raise_gate_skips(uint32_t last_wid, int64_t last_ms, uint32_t wid, int64_t now) {
     return last_wid == wid && now - last_ms < 300;
 }
-// hmt-raise's answer, the last "hmt-raise: <word>" line of the command's output: ok, noperm
-// (Accessibility is off for hmt-raise in macOS), or anything else (missed, error, no helper).
+// hmt-raise's answer, the last "hmt-raise: <nonce> <word>" line of the command's output: ok, noperm
+// (Accessibility is off for hmt-raise in macOS), or anything else (missed, error, no helper). An
+// answer without this request's nonce (an older run's) is a failure.
 enum class GuestRaise { Raised, NoPermission, Failed };
-inline GuestRaise parse_guest_raise(const std::string& out) {
-    const std::string tag = "hmt-raise: ";
-    const auto at = out.rfind(tag);
-    if (at == std::string::npos) return GuestRaise::Failed;
+inline GuestRaise parse_guest_raise(const std::string& out, const std::string& nonce) {
+    const std::string tag = "hmt-raise: " + nonce + " ";
+    const auto at = out.rfind("hmt-raise: ");
+    if (nonce.empty() || at == std::string::npos || out.compare(at, tag.size(), tag) != 0) return GuestRaise::Failed;
     std::string word = out.substr(at + tag.size());
     word = word.substr(0, word.find_first_of("\r\n"));
     return word == "ok" ? GuestRaise::Raised : word == "noperm" ? GuestRaise::NoPermission : GuestRaise::Failed;

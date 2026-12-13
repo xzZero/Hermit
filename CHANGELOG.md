@@ -1,18 +1,14 @@
 # Changelog
 
-## 0.3.2 (unreleased)
-
-User notes: [docs/release/0.3.2-notes.md](docs/release/0.3.2-notes.md).
-
-### Fixes
-
-- Close works for a Mac window stacked exactly under another window of the same app (L-604).
-  Hermit closes that very window through its helper `hmt-raise`. Without the Accessibility
-  permission for `hmt-raise`, Hermit raises the app and clicks the red button as before.
-
 ## 0.3.1 (unreleased)
 
 User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
+
+### Build
+
+- `qemu-usbdk-backend.patch` has neutral wording in its one code comment. The QEMU built with it
+  is bit-identical to the 0.3.0 pin (two runner builds); only the patch's SHA-256 in
+  `packaging/qemu-manifest.json` and the GPL source bundle change.
 
 ### Fixes
 
@@ -21,6 +17,9 @@ User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
   brings that window to the front with its helper `hmt-raise`, which needs a one-time
   Accessibility permission in macOS; without it, Hermit raises the app as before and shows a
   hint once. Switching quickly between two windows of the same app raises both.
+- Close works for a Mac window stacked exactly under another window of the same app (L-604).
+  Hermit closes that very window through its helper `hmt-raise`. Without the Accessibility
+  permission for `hmt-raise`, Hermit raises the app and clicks the red button as before.
 
 ## 0.3.0 (unreleased)
 

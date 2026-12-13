@@ -3,23 +3,26 @@
 // windows are stacked exactly on top of each other (no title bar to click).
 // hermit-guest-setup.sh builds it into /usr/local/hermit/libexec/hmt-raise.app, an applet that
 // LaunchServices starts, so macOS keeps the Accessibility permission for hmt-raise itself.
-// hermitd writes "<pid> <window number>" to ~/Library/Caches/Hermit/raise.req, opens the app
-// and reads the first line of raise.out. "<pid> <window number> close" (L-604, Close with no
-// visible title spot) raises that window the same way, then presses its close button.
+// hermitd writes "<pid> <window number> <nonce>" to ~/Library/Caches/Hermit/raise.req, opens the
+// app and reads the first line of raise.out, "<nonce> <answer>" (the nonce is new per request, so
+// hermitd never takes an older run's answer for this one). "<pid> <window number> <nonce> close"
+// (L-604, Close with no visible title spot) raises that window the same way, then presses its
+// close button.
 //   ok        the window is now the app's front window and the app is frontmost (close: and its
 //             close button was pressed; a "save changes" sheet may still keep it open)
 //   noperm    Accessibility is off for hmt-raise (nothing is asked; hermitd shows a hint)
 //   missed    no window of the app came to the front as that window
-//   error ... a bad or stale request (older than 8 s), or an unexpected failure
-// It never waits for the user, and each Accessibility call gives up after 1 s.
+//   error ... a bad or stale request (older than 4 s), or an unexpected failure
+// It never waits for the user, each Accessibility call gives up after 1 s, and it tries at most 5
+// windows and none after 4 s from the request, so it answers within hermitd's 8 s wait.
 ObjC.import('AppKit');
 ObjC.import('ApplicationServices');
 ObjC.import('CoreGraphics');
 
 function run() {
-    var dir = ObjC.unwrap($.NSHomeDirectory()) + '/Library/Caches/Hermit/', result;
-    try { result = raise(dir); } catch (e) { result = 'error ' + String(e).replace(/\s+/g, ' '); }
-    $(result + '\n').writeToFileAtomicallyEncodingError(dir + 'raise.out', true, $.NSUTF8StringEncoding, null);
+    var dir = ObjC.unwrap($.NSHomeDirectory()) + '/Library/Caches/Hermit/', req = {nonce: ''}, result;
+    try { result = raise(dir, req); } catch (e) { result = 'error ' + String(e).replace(/\s+/g, ' '); }
+    $((req.nonce ? req.nonce + ' ' + result : result) + '\n').writeToFileAtomicallyEncodingError(dir + 'raise.out', true, $.NSUTF8StringEncoding, null);
 }
 
 // The app's normal windows (layer 0) on screen, front to back, by window number.
@@ -35,17 +38,21 @@ function both(x, cast, f) {
     try { return f(x); } catch (e) { return f(cast(x)); }
 }
 
-function raise(dir) {
+function raise(dir, out) {
     var path = dir + 'raise.req';
     var req = $.NSString.stringWithContentsOfFileEncodingError(path, $.NSUTF8StringEncoding, null);
     var a = (req && !req.isNil()) ? ObjC.unwrap(req).trim().split(/\s+/) : [];
-    var pid = Number(a[0]), wid = Number(a[1]), close = a[2] === 'close';
+    var pid = Number(a[0]), wid = Number(a[1]), close = a[3] === 'close';
+    if (!/^[0-9a-f]{32}$/.test(a[2] || '')) return 'error request';
+    out.nonce = a[2];
     if (!(pid > 0 && wid > 0)) return 'error request';
     if (!$.AXIsProcessTrusted()) return 'noperm';
     // hermitd waits 8 s; an older request (a slow first start, or the warm-up start after setup)
-    // is no longer what the user picked, so nothing is raised.
+    // is no longer what the user picked, so nothing is raised. Each window try can take 2.3 s.
     var attrs = $.NSFileManager.defaultManager.attributesOfItemAtPathError(path, null);
-    if (!attrs || attrs.isNil() || -attrs.fileModificationDate.timeIntervalSinceNow > 8) return 'error stale request';
+    if (!attrs || attrs.isNil()) return 'error stale request';
+    var age = function () { return -attrs.fileModificationDate.timeIntervalSinceNow; };
+    if (age() > 4) return 'error stale request';
     var rank = appWindows(pid).indexOf(wid);
     if (rank < 0) return 'error no such window';
     var app = $.AXUIElementCreateApplication(pid);
@@ -62,7 +69,8 @@ function raise(dir) {
     // the same place is tried first; the others follow until the window server shows it in front.
     var order = [rank];
     for (var i = 0; i < n; i++) if (i !== rank) order.push(i);
-    for (var k = 0; k < order.length; k++) {
+    for (var k = 0; k < order.length && k < 5; k++) {
+        if (age() > 4) break;
         if (order[k] >= n) continue;
         var raised = null, before = appWindows(pid)[0];
         var e = both(wins.objectAtIndex(order[k]), ObjC.castObjectToRef, function (w) {

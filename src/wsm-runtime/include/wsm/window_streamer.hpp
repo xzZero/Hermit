@@ -11,6 +11,7 @@
 //     as normal HID input. Windows Ctrl is sent as Command, so Ctrl+C/V/S work as expected.
 // Limits (honest): frame rate is bounded by screendump (~5-10 fps); windows that overlap
 // inside the runtime show whatever is on top there; the macOS menu bar is not mirrored yet.
+#include "wsm/background_work.hpp"
 #include "wsm/compositor.hpp"
 #include "wsm/input_map.hpp"
 #include "wsm/macos_profile.hpp"
@@ -471,9 +472,10 @@ private:
     std::deque<std::string> in_q_;
 
     std::atomic<void*> watch_proc_{nullptr};  // HANDLE of the watch ssh process (handle_mu_); terminated by kick() and stop()
-    // shortcut: detached helper threads capture this; the streamer lives until ExitProcess.
-    // Join the helpers if WindowStreamer ever gets a shorter lifetime.
     std::thread watch_thread_, capture_thread_, input_thread_, setup_thread_, menubar_thread_, dump_thread_;
+    // The detached helpers (raise, place, clipboard, launch...). Last member: destroyed first, it
+    // waits for them after stop(), so none of them runs on a destroyed streamer.
+    BackgroundWork bg_;
 };
 
 // The guest commands mount_share() runs, in order: on mounts the share and adds the home links;
