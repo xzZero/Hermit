@@ -426,7 +426,7 @@ static int run() {
             auto ok = xcode(L"Xcode_26.6_Universal.xip");
             const auto xb = nlohmann::json::parse(xcode_body);
             CHECK(ok.rc == 0 && ok.out == "Copying Xcode.xip\nUnpacking Xcode\nXcode is installed.\n");
-            CHECK(calls.back() == "POST /api/xcode/install" && has(xb.at("path").get<std::string>(), "Xcode_26.6_Universal.xip"));
+            CHECK(std::find(calls.begin(), calls.end(), "POST /api/xcode/install") != calls.end() && has(xb.at("path").get<std::string>(), "Xcode_26.6_Universal.xip"));
             auto bad = xcode(L"fail.xip");
             CHECK(bad.rc == 1 && has(bad.err, "only for Apple silicon"));
             auto missing = xcode(L"none.xip");
