@@ -19,12 +19,12 @@ if (-not $Script) { $Script = Join-Path $repo 'packaging\release-local.ps1' }
 $map = @(
     @{ Name = 'Check out source'; Sha = '174c502be386f008'; Both = @()
        Why = 'git archive of -Commit into the output folder, not actions/checkout' }
-    @{ Name = 'Resolve version'; Sha = '790bc32c38df7916'
+    @{ Name = 'Resolve version'; Sha = '672870485d587e2a'
        Both = @("'project\(Hermit VERSION ([0-9.]+)'", "-notmatch '^[0-9A-Za-z][0-9A-Za-z._-]*$'", '$v -ne $cmake -and -not $v.StartsWith("$cmake-")')
        Why = '-Version instead of the tag or dispatch input' }
     @{ Name = 'Obtain pinned WebView2 SDK'; Sha = '0c2872a6ca1a43d9'; Both = @('fetch-webview2.ps1')
        Why = 'Windows PowerShell 5.1 instead of pwsh; destination inside the export' }
-    @{ Name = 'Configure'; Sha = '5f6728b866dbf4da'; Both = @('-G "Visual Studio 17 2022" -A x64 -DWSM_REQUIRE_BASH_TESTS=ON', '-DWSM_VERSION_LABEL=')
+    @{ Name = 'Configure'; Sha = '0c759ed1c8f5dae7'; Both = @('-G "Visual Studio 17 2022" -A x64 -DWSM_REQUIRE_BASH_TESTS=ON -DHERMIT_REQUIRE_RELEASE_KEY=ON', '-DWSM_VERSION_LABEL=')
        Why = 'build folder in the output folder; WSM_TEST_BASH names this PC''s bash' }
     @{ Name = 'Build native targets'; Sha = 'e92991e7bdf56f79'; Both = @('--config Release --parallel')
        Why = '--parallel -Jobs at below-normal priority' }
@@ -64,7 +64,7 @@ $map = @(
        Why = 'also copies the four assets to assets\' }
     @{ Name = 'Verify release assets'; Sha = '7daaf8c57aec1d64'; Both = @('verify-release.ps1', '-Dir', '-Tag')
        Why = 'the assets folder in the output folder; no pinned innoextract fetched, so without one on PATH the installer check skips (it fails only on CI)' }
-    @{ Name = 'Create draft release'; Sha = 'e37d179f8c4b1652'
+    @{ Name = 'Create draft release'; Sha = 'f79e26d46a4e1a01'
        Both = @('gh release create', '--draft', '--prerelease', '--target', '--title', 'Hermit-$v-gpl-sources.zip is the corresponding source')
        Why = 'prints the command; never uploads' }
 )
@@ -94,8 +94,13 @@ function Split-Steps([string[]]$lines, [string]$start, [string]$end) {
 
 # Every difference between the workflow and the script, as strings; none = in step.
 function Get-Drift([string[]]$yml, [string[]]$ps) {
-    # release.yml: steps are list items at 6 spaces under jobs.release.steps (the only job).
-    $ymlSteps = Split-Steps ($yml | Select-Object -Skip (@($yml).IndexOf((@($yml) -match '^    steps:\s*$')[0]) + 1)) '^      - (?:name: *(.+)|.*)$'
+    # release.yml: steps are list items at 6 spaces under jobs.release.steps, up to the next job.
+    # The sign job (L-115) has no local mirror: release-local.ps1 holds no signing key and prints
+    # the offline signing commands instead.
+    $rest = @($yml | Select-Object -Skip (@($yml).IndexOf((@($yml) -match '^    steps:\s*$')[0]) + 1))
+    $endAt = 0
+    while ($endAt -lt $rest.Count -and $rest[$endAt] -notmatch '^ ?\S|^  \S') { $endAt++ }
+    $ymlSteps = Split-Steps @($rest | Select-Object -First $endAt) '^      - (?:name: *(.+)|.*)$'
     $psSteps = Split-Steps $ps "^Step '([^']+)'"
     $ymlNames = @($ymlSteps | ForEach-Object { $_.Name })
     $mapNames = @($map | ForEach-Object { $_.Name })
@@ -151,7 +156,7 @@ function Plant([string]$name, [string[]]$y, [string[]]$p, [string]$expect) {
     Check "planted: $name is caught" (@($d | Where-Object { $_ -match $expect }).Count -gt 0) $d
 }
 $ymlText = $yml -join "`n"; $psText = $ps -join "`n"
-Plant 'a new release.yml step' (($ymlText + "`n`n      - name: Sign installer`n        run: signtool sign x") -split "`n") $ps 'Sign installer'
+Plant 'a new release.yml step' (($ymlText.Replace("      - name: Create draft release", "      - name: Sign installer`n        run: signtool sign x`n`n      - name: Create draft release")) -split "`n") $ps 'Sign installer'
 Plant 'a changed release.yml step' (($ymlText.Replace('-A x64 -DWSM', '-A arm64 -DWSM')) -split "`n") $ps "'Configure' changed"
 Plant 'a new Inno Setup SHA-256' (($ymlText -replace 'INNO_SETUP_SHA256: [0-9a-f]+', ('INNO_SETUP_SHA256: ' + ('0' * 64))) -split "`n") $ps 'INNO_SETUP_SHA256'
 Plant 'a new release.yml env pin' (($ymlText.Replace("`nenv:`n", "`nenv:`n  SIGN_CERT_SHA1: abc`n")) -split "`n") $ps 'SIGN_CERT_SHA1'

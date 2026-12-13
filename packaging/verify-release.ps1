@@ -1,5 +1,6 @@
 # Checks a downloaded release draft before the owner publishes it
-# (the agent items: checksums, QEMU gate, secrets, GPL source bundle, version, notices).
+# (the agent items: checksums, the checksum file's signature, QEMU gate, secrets, GPL source
+# bundle, version, notices).
 #
 #   gh release download v<version> -R xzZero/Hermit -D <empty folder>
 #   powershell -NoProfile -ExecutionPolicy Bypass -File packaging\verify-release.ps1 -Dir <folder> -Tag v<version>
@@ -41,6 +42,7 @@ if (-not (Test-Path -LiteralPath $Dir -PathType Container)) { Write-Host "FAIL n
 $Dir = (Resolve-Path -LiteralPath $Dir).Path
 $zipName = "Hermit-$v-win64.zip"; $setupName = "Hermit-Setup-$v.exe"; $srcName = "Hermit-$v-gpl-sources.zip"
 $sumsName = "SHA256SUMS-$v.txt"
+$sigName = "$sumsName.sig"
 $assets = @($zipName, $setupName, $srcName)
 $work = Join-Path ([IO.Path]::GetTempPath()) ('hermit-verify-release-' + [guid]::NewGuid().ToString('N'))
 $pkg = Join-Path $work "pkg\Hermit-$v-win64"
@@ -66,8 +68,19 @@ try {
             if ($got -ne $listed[$n]) { "$n has SHA-256 $got, $sumsName says $($listed[$n])" }
         }
         foreach ($f in Get-ChildItem -LiteralPath $Dir -Force) {
-            if ($f.Name -ne $sumsName -and -not $listed.ContainsKey($f.Name)) { "unlisted asset: $($f.Name)" }
+            if ($f.Name -ne $sumsName -and $f.Name -ne $sigName -and -not $listed.ContainsKey($f.Name)) { "unlisted asset: $($f.Name)" }
         }
+    }
+
+    # L-115: hermitd installs an update only with this signature, so a draft that has it must verify.
+    Step "signature: $sigName, when present, verifies $sumsName with release-signing-key.txt" {
+        $sig = Join-Path $Dir $sigName
+        if (-not (Test-Path -LiteralPath $sig -PathType Leaf)) { Write-Host "     no $sigName yet: release.yml's sign job adds it to the draft"; return }
+        $hex = Get-ReleaseKeyHex (Join-Path $here 'release-signing-key.txt')
+        if (-not $hex) { return 'release-signing-key.txt holds no release signing key' }
+        $openssl = Get-OpenSsl3
+        if (-not $openssl) { return "OpenSSL 3 is needed to check $sigName (Git for Windows has one in usr\bin)" }
+        Test-ReleaseSignature (Join-Path $Dir $sumsName) $sig $hex $openssl $work
     }
 
     Step "package: $zipName expands and its QEMU passes the ship gate" {

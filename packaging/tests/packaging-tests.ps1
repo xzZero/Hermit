@@ -202,6 +202,11 @@ try {
     $iss = $issLines -join "`n"
     Check 'Hermit has its own AppId' ($iss -match '(?m)^  #define AppIdValue "\{\{8E18E157-9E51-412E-89D5-F093BC18D596\}"$')
     Check 'setup deletes nothing at install' (-not ($iss -match '(?m)^\[InstallDelete\]'))
+    # L-115: hermitd's updater starts setup with /HERMITUPDATE=1; only then is "Launch Hermit" ticked.
+    Check 'updater runs tick Launch Hermit, other runs leave it unticked' (
+        $iss -match "(?m)^function FromHermitUpdate: Boolean;\s*\r?\nbegin\s*\r?\n  Result := ExpandConstant\('\{param:HERMITUPDATE\|0\}'\) = '1';" -and
+        $iss -match '(?m)^Filename: "\{app\}\\bin\\HermitManager\.exe"; Description: "Launch Hermit"; Flags: nowait postinstall skipifsilent unchecked; Check: not FromHermitUpdate$' -and
+        $iss -match '(?m)^Filename: "\{app\}\\bin\\HermitManager\.exe"; Description: "Launch Hermit"; Flags: nowait postinstall skipifsilent; Check: FromHermitUpdate$')
     Check 'shortcuts start HermitManager.exe' ($iss -match '(?m)^Name: "\{autoprograms\}\\Hermit"; Filename: "\{app\}\\bin\\HermitManager\.exe"')
     foreach ($n in 'hermitd', 'HermitManager', 'hermitdbg', 'hermitlaunch', 'hmt') {
         Check "setup closes and waits for $n.exe" ($iss -match "Name=`"$n.exe`"" -and $iss -match "TargetBin \+ '$($n.ToLowerInvariant()).exe'" -and

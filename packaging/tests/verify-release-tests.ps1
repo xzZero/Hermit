@@ -142,6 +142,32 @@ try {
     Expect 'good release passes' $goodDir
     # On CI the installer is always unpacked: no innoextract there fails instead of skipping.
     Expect 'CI without innoextract fails the installer check' $goodDir @('installer') -ci 'true' -noInnoextract
+
+    # L-115: SHA256SUMS-<v>.txt.sig, when present, must verify with the copy's release-signing-key.txt
+    # (a throwaway key made here, never the real one).
+    $keyFile = Join-Path $copy 'release-signing-key.txt'
+    Set-Content -LiteralPath $keyFile -Encoding ASCII -Value @('# test', 'none')
+    Expect 'signature without a release key fails' (New-Release 'sigkey' -Assets { param($o) Write-File "$o\SHA256SUMS-$good.txt.sig" 'x' }) @('signature')
+    $openssl = Get-OpenSsl3
+    # On CI these cases must run: a runner without OpenSSL 3 fails instead of skipping them.
+    if (-not $openssl -and $env:CI) { Write-Host 'FAIL signature verification cases: no OpenSSL 3 on this CI runner'; $failures++ }
+    elseif (-not $openssl) { Write-Host 'SKIP signature verification cases: no OpenSSL 3 here (Git for Windows usr\bin has one)' }
+    else {
+        $k = Join-Path $tmp 'test-release-key.pem'; $kd = Join-Path $tmp 'test-release-key.der'
+        if ((Invoke-Quiet $openssl @('genpkey', '-algorithm', 'ed25519', '-out', $k)) -ne 0 -or
+            (Invoke-Quiet $openssl @('pkey', '-in', $k, '-pubout', '-outform', 'DER', '-out', $kd)) -ne 0) { throw 'openssl could not make a test key' }
+        $der = [IO.File]::ReadAllBytes($kd)
+        Set-Content -LiteralPath $keyFile -Encoding ASCII -Value (-join ($der[($der.Length - 32)..($der.Length - 1)] | ForEach-Object { $_.ToString('x2') }))
+        # Signs $in into $o\SHA256SUMS-<v>.txt.sig as the sign job does: base64 of the raw signature.
+        $sign = { param([string]$o, [string]$in)
+            $bin = Join-Path $o 'sig.bin'
+            if ((Invoke-Quiet $openssl @('pkeyutl', '-sign', '-rawin', '-inkey', $k, '-in', $in, '-out', $bin)) -ne 0) { throw 'openssl could not sign' }
+            Write-File "$o\SHA256SUMS-$good.txt.sig" ([Convert]::ToBase64String([IO.File]::ReadAllBytes($bin)) + "`n")
+            Remove-Item -LiteralPath $bin }
+        Expect 'signed checksum file passes' (New-Release 'signed' -Assets { param($o) & $sign $o "$o\SHA256SUMS-$good.txt" })
+        Expect 'signature of other bytes fails' (New-Release 'sigother' -Assets { param($o) & $sign $o "$o\Hermit-Setup-$good.exe" }) @('signature')
+        Expect 'malformed signature fails' (New-Release 'sigbad' -Assets { param($o) Write-File "$o\SHA256SUMS-$good.txt.sig" 'abc' }) @('signature')
+    }
     # A2-7 L1: the old test overrides are gone, so a run with one never passes.
     foreach ($o in @('-Manifest', $manifest), @('-KnownKeySha256', ('0' * 64)), @('-Msys2Lock', $msys2Lock)) {
         & { $ErrorActionPreference = 'Continue'

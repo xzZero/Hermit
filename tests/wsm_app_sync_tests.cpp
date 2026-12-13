@@ -189,7 +189,7 @@ int main() {
     CHECK(synchronized_input_batches({"Mfirst", "Mlast"}) == std::vector<std::string>{"last"});
     CHECK(compare_versions("0.2.5", "0.2.4") == 1 && compare_versions("v0.2.4", "0.2.4") == 0);
     CHECK(compare_versions("0.10.0", "0.9.9") == 1 && compare_versions("0.2", "0.2.1") == -1);
-    CHECK(compare_versions("0.3.0-beta", "0.3.0") == 0);
+    CHECK(compare_versions("0.3.0-beta", "0.3.0") == -1);   // semver: a pre-release sorts first (L-115)
     CHECK(pick_free_ssh_port(0) > 0);
     {   // L-214: a service listening on [::1]:p only makes p busy too (skipped without IPv6 loopback).
         WSADATA wsa{};
