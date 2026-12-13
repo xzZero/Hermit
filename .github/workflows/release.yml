@@ -66,7 +66,7 @@ jobs:
         run: ./scripts/fetch-webview2.ps1
 
       - name: Configure
-        run: cmake -S . -B build/release -G "Visual Studio 17 2022" -A x64 -DWSM_REQUIRE_BASH_TESTS=ON
+        run: cmake -S . -B build/release -G "Visual Studio 17 2022" -A x64 -DWSM_REQUIRE_BASH_TESTS=ON "-DWSM_VERSION_LABEL=$env:HERMIT_VERSION"
 
       - name: Build native targets
         run: cmake --build build/release --config Release --parallel

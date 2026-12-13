@@ -24,7 +24,7 @@ $map = @(
        Why = '-Version instead of the tag or dispatch input' }
     @{ Name = 'Obtain pinned WebView2 SDK'; Sha = '0c2872a6ca1a43d9'; Both = @('fetch-webview2.ps1')
        Why = 'Windows PowerShell 5.1 instead of pwsh; destination inside the export' }
-    @{ Name = 'Configure'; Sha = 'cf53e7ce91b20db9'; Both = @('-G "Visual Studio 17 2022" -A x64 -DWSM_REQUIRE_BASH_TESTS=ON')
+    @{ Name = 'Configure'; Sha = '5f6728b866dbf4da'; Both = @('-G "Visual Studio 17 2022" -A x64 -DWSM_REQUIRE_BASH_TESTS=ON', '-DWSM_VERSION_LABEL=')
        Why = 'build folder in the output folder; WSM_TEST_BASH names this PC''s bash' }
     @{ Name = 'Build native targets'; Sha = 'e92991e7bdf56f79'; Both = @('--config Release --parallel')
        Why = '--parallel -Jobs at below-normal priority' }
