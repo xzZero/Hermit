@@ -57,4 +57,8 @@ qemu-hid-fkeys.patch, two runs (49078268412, 49078278558) built it bit-identical
 c445ac571cfd4e067a8dbd50bae7cb5adc9b8664e8cc5520fa19a995d196b28e.
 
 reims-ctl (cargo install from reims-vgpu 3731afd): reims-ctl-windows-arm64-tcg.patch
-(Windows on arm64 runs the x86-64 guest on TCG; REIMS_ACCEL=tcg asks for TCG anywhere).
+(Windows on arm64 runs the x86-64 guest on TCG; REIMS_ACCEL=tcg asks for TCG anywhere), then
+reims-ctl-version-commit.patch (Hermit L-810: `reims-ctl --version` also names the reims-vgpu
+commit it was built from, which the build passes as REIMS_CTL_COMMIT; Hermit checks it).
+reims-ctl and reims-util (cargo install from reims-util 7867384c, unpatched) are built by the
+same scripts/build-qemu-reims.sh on the runner since 0.3.2 (L-810).

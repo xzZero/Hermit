@@ -278,6 +278,29 @@ Snapshots live inside the instance's disk. They do not protect against a lost or
 
 **Keep exports private.** An export holds the whole macOS disk, including your macOS account, your files and the auto-login password (obfuscated, not encrypted), plus host paths and the MAC address.
 
+### Use an existing VM folder
+
+If another WSM-based app already made a macOS VM, Hermit can use its folder where it is, without copying the disk. The folder must hold `vm.toml` and `disk.qcow2`.
+
+1. Quit the other app. Never let two apps start the same VM folder.
+2. Back up the VM first, for example with a snapshot in the other app.
+3. Open `vm.toml` in the folder. Its first line, such as `name = "my-mac"`, is the instance name to use below.
+4. Register the folder:
+
+   ```
+   hmt --import-in-place my-mac D:\VMs\my-mac
+   ```
+
+5. Set up Hermit's macOS account in it. This starts macOS and takes about 10 minutes. Until it is done, starting macOS in this instance stops at once with a message that asks for this repair.
+
+   ```
+   hmt --repair my-mac
+   ```
+
+6. To make it the instance that apps and `hmt` use: `hmt --set-default my-mac`.
+
+`hmt --list -v` may show the macOS version as `unknown` for such an instance. `hmt --unregister my-mac` only removes it from Hermit: the folder and its disk are kept.
+
 ## Uninstall
 
 1. Shut macOS down and quit Hermit: `hmt --quit`.
