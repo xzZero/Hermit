@@ -66,6 +66,11 @@ int main() {
     CHECK(check_reims_version(kReimsCtlVersion) == ReimsVersion::Match);
     CHECK(check_reims_version(std::string(kReimsCtlVersion) + "\r\n") == ReimsVersion::Match);
     CHECK(check_reims_version("reims-ctl 0.0.1") == ReimsVersion::Mismatch);
+    // L-810: the full version names the commit; a reims-ctl from another commit, or one that
+    // names none (WSM 0.2.6's), is not the one Hermit was built against.
+    CHECK(check_reims_version(std::string("reims-ctl 0.1.0 (") + kReimsRev + ")") == ReimsVersion::Match);
+    CHECK(check_reims_version("reims-ctl 0.1.0") == ReimsVersion::Mismatch);
+    CHECK(check_reims_version("reims-ctl 0.1.0 (0000000000000000000000000000000000000000)") == ReimsVersion::Mismatch);
     CHECK(check_reims_version("") == ReimsVersion::Missing);
     std::cout << "hermit_reims_args_tests passed\n";
     return 0;

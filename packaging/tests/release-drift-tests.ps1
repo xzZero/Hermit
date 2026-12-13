@@ -30,13 +30,13 @@ $map = @(
        Why = '--parallel -Jobs at below-normal priority' }
     @{ Name = 'Run headless tests'; Sha = 'd4fae96e7e2f7c15'; Both = @('-C Release --output-on-failure')
        Why = 'the full ctest suite, a superset of the -R subset' }
-    @{ Name = 'Build patched QEMU'; Sha = '0ea9023fbe81330f'; Both = @()
-       Why = 'no rebuild: by the manifest provenance, a runner pin''s artifact (-QemuArtifact, a source run, SHA256SUMS checked) or a local pin''s staged folder (-QemuDir, local only); qemu-gate checked' }
-    @{ Name = 'Fetch WSM 0.2.6 reims-ctl, reims-util and GPU files'; Sha = '503b5a74343f8672'
-       Both = @('cache\cargo\bin\reims-ctl.exe', 'cache\cargo\bin\reims-util.exe', 'runtime\reims-ctl\prebuilt',
-                '79a79f524fa8518e195ebea930b3709f3185969501c05bf602894b9533e925f2',
+    @{ Name = 'Build patched QEMU, reims-ctl and reims-util'; Sha = 'f323071fa3306798'; Both = @()
+       Why = 'no rebuild: by the manifest provenance, a runner pin''s artifact (-QemuArtifact, a source run, SHA256SUMS checked) or a local pin''s staged folder (-QemuDir, local only); qemu-gate checked; reims-ctl and reims-util come from -ReimsTools in the next step' }
+    @{ Name = 'Take reims-ctl, reims-util and GPU files'; Sha = '5a06214a3d141bb4'
+       Both = @('cache\cargo\bin\reims-ctl.exe', 'cache\cargo\bin\reims-util.exe', 'runtime\reims-ctl\prebuilt', 'kexts-4e1da2170113256f',
+                '528b49e98b9ab19585d6bebfc5d463d0cace644dbd60eb6e7766e54f8c0f3d57',
 
-                '3069ea17058fbfa80910221ff46cdd385ab5f79170e39e46c6f6e7bbb010175a',
+                '6428f485e362fc7522b7f33def9e5aebf46263bc8713fea331a0a98a1acbb677',
 
                 '749434f87f562895548f60681cd4cd8bf6cc0d0e967ac2fea297674426709161',
 
@@ -51,7 +51,7 @@ $map = @(
                 '7b78d915fab4d36e6cdb3f40aa2a6c1e7224f30158ee879af23451d2e6969992',
 
                 '90d8327eb2243b820dd90ce29e4be79a80516f3e6341137b76e9b575ea3d10eb')
-       Why = 'the approved read-only WSM 0.2.6 copy instead of the inputs-wsm-0.2.6 zip; the same per-file pins (L-811)' }
+       Why = 'reims-ctl and reims-util from -ReimsTools (a qemu-build.yml reims-tools artifact), the ROM and kexts from the approved read-only WSM 0.2.6 copy (L-811) instead of reims-vgpu''s prebuilt folders; the same per-file pins' }
     @{ Name = 'Install Inno Setup (pinned)'; Sha = 'ad960d6c99d1c2c3'; Both = @('ISCC.exe')
        Why = 'the pinned per-user copy (ISCC.exe, ISCmplr.dll, ISPP.dll SHA-256), not a silent install' }
     @{ Name = 'Make GPL source bundle'; Sha = 'e88bb5739f8bec9a'; Both = @('make-source-bundle.ps1', '-Version')
@@ -70,10 +70,9 @@ $map = @(
 )
 # Steps only the local script has.
 $localOnly = @()
-# release.yml env values release-local.ps1 must carry unchanged. WSM_SETUP_URL is not mirrored:
-# no installer is downloaded (L-811), and WSM_SETUP_SHA256 names the installer the copy came from.
-$pinnedEnv = @('INNO_SETUP_URL', 'INNO_SETUP_SHA256', 'WSM_SETUP_SHA256')
-$knownEnv = @('WSM_SETUP_URL') + $pinnedEnv
+# release.yml env values release-local.ps1 must carry unchanged.
+$pinnedEnv = @('INNO_SETUP_URL', 'INNO_SETUP_SHA256')
+$knownEnv = $pinnedEnv
 
 function Get-StepSha([string[]]$lines) {
     $text = (@($lines | ForEach-Object { $_.TrimEnd() } | Where-Object { $_ -and -not $_.TrimStart().StartsWith('#') }) -join "`n")
@@ -161,7 +160,7 @@ Plant 'a new release.yml step' (($ymlText.Replace("      - name: Create draft re
 Plant 'a changed release.yml step' (($ymlText.Replace('-A x64 -DWSM', '-A arm64 -DWSM')) -split "`n") $ps "'Configure' changed"
 Plant 'a new Inno Setup SHA-256' (($ymlText -replace 'INNO_SETUP_SHA256: [0-9a-f]+', ('INNO_SETUP_SHA256: ' + ('0' * 64))) -split "`n") $ps 'INNO_SETUP_SHA256'
 Plant 'a new release.yml env pin' (($ymlText.Replace("`nenv:`n", "`nenv:`n  SIGN_CERT_SHA1: abc`n")) -split "`n") $ps 'SIGN_CERT_SHA1'
-Plant 'a changed reims-ctl pin in release.yml' (($ymlText.Replace('79a79f524fa8518e', ('0' * 16))) -split "`n") $ps 'no longer has: 79a79f52'
+Plant 'a changed reims-ctl pin in release.yml' (($ymlText.Replace('528b49e98b9ab195', ('0' * 16))) -split "`n") $ps ('no longer has: ' + '528b49e9')
 Plant 'a dropped asset in the local checksums' $yml (($psText.Replace(', "Hermit-$v-gpl-sources.zip"' + "`n", "`n")) -split "`n") 'lacks: \$files'
 Plant 'a missing local step' $yml (($psText.Replace("Step 'Configure'", '# Configure')) -split "`n") "lacks step 'Configure'"
 Plant 'an unmirrored local step' $yml (($psText + "`nStep 'Upload'") -split "`n") "'Upload' mirrors no"

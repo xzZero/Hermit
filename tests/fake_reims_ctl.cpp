@@ -116,6 +116,8 @@ int main(int argc, char** argv) {
                     "  {\n    \"dir\": \"X:\\\\vms\\\\hermit-default\",\n    \"name\": \"hermit-default\",\n    \"pid\": null,\n    \"state\": \"stopped\"\n  }\n]\n");
         return 0;
     }
+    // delete NAME [--keep-files] --yes: accepted; the list above is fixed, so nothing changes.
+    if (std::strcmp(argv[1], "delete") == 0 && argc > 2) return 0;
     // gpus: reims-ctl's layout (cli.rs gpus, numbered from 1), the owner's two GPUs (P3 R3).
     if (std::strcmp(argv[1], "gpus") == 0) {
         std::printf("By default a VM gets the only GPU, or, of several, a discrete GPU before an integrated one.\n"

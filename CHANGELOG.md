@@ -1,6 +1,18 @@
 # Changelog
 
-## 0.3.1 (unreleased)
+## 0.3.2 (unreleased)
+
+User notes: [docs/release/0.3.2-notes.md](docs/release/0.3.2-notes.md).
+
+### Build
+
+- `reims-ctl.exe` and `reims-util.exe` are built from their pinned sources on GitHub's runner,
+  bit-identical across two builds and pinned by SHA-256, instead of being copied from WSM 0.2.6
+  (L-810). `reims-ctl --version` now names the reims-vgpu commit it was built from, and Hermit
+  checks the whole line. The GPU option ROM and kexts are reims-vgpu's own prebuilt files at the
+  same commit (unchanged bytes). The release build no longer downloads anything from WSM.
+
+## 0.3.1
 
 User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
 
@@ -27,11 +39,26 @@ User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
 
 ### Fixes
 
+- Fullscreen restore near the screen's edges: a left edge at x 0 is pressed after a real pointer
+  move, an edge left short by up to 40 points (Terminal's text rows) gets one more drag, drags the
+  app stops short end after 400 ms still instead of 1.5 s, and a newer placement of the same
+  window stops the one in progress (L-325).
+- A second press within the Windows double-click time on the same covered window no longer ends
+  the first press's hold; it follows the first at once.
+- A Mac window that changes in macOS by more than 20 points without a drag of Hermit's own is
+  logged, with the left button as last sent to macOS (L-610 diagnostics).
 - Keyboard: F13-F24 reach macOS as themselves (L-601). QEMU's USB keyboard mapped F13-F15 to
   F17-F19 and dropped F16-F24 and Menu; the new `qemu-hid-fkeys.patch` corrects those 13 entries
   of its key table, and QEMU is re-pinned. The Menu key is sent as the PC Application key.
+- Paths over MAX_PATH (260) work where the LongPathsEnabled policy is off (L-113): the WebDAV
+  share, share checks, storage move and the export file use `\\?\` paths (`wsm::core::long_path`);
+  `windows_to_guest` and `hmtpath` map `\\?\C:\...`. An export stages in a folder above a deep
+  target; import into a folder too deep for tar and QEMU is refused.
+- `--import` and `--import-in-place` leave a `needs-repair` marker in the instance's config
+  folder; a successful repair (or unregister) removes it. While it is there, `/api/vm/start`
+  answers 409 at once, so `hmt <command>` fails with the repair hint instead of a 10-minute wait.
 
-## 0.3.0 (unreleased)
+## 0.3.0
 
 First Hermit release: a fork of WSM 0.2.6 that runs macOS in QEMU with WHPX and shows Mac apps
 in their own Windows windows. User notes: [docs/release/0.3.0-notes.md](docs/release/0.3.0-notes.md).

@@ -1,4 +1,5 @@
 #include "wsm/webdav_server.hpp"
+#include "wsm/paths.hpp"
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -200,7 +201,7 @@ std::string response(int code, const char* reason, const std::string& body = {},
 struct Target {
     bool root = false;            // the list of drives
     bool litter = false;          // a macOS AppleDouble/.DS_Store name: accepted, never stored
-    fs::path path;                // otherwise the Windows path
+    fs::path path;                // otherwise the Windows path, as \\?\ (long_path)
     fs::path share_root;          // the share's root, which path must stay under
     std::vector<std::string> segs;
     DriveAccess access = DriveAccess::Off;   // of the share the path is in
@@ -231,7 +232,7 @@ bool map_path(const std::string& rel, const std::vector<Share>& shares, Target& 
     t.share_root = drive->root;
     fs::path p = drive->root;
     for (size_t i = 1; i < segs.size(); ++i) p /= widen(segs[i]);
-    t.path = p;
+    t.path = wsm::core::long_path(p);   // L-113: every file API below gets the \\?\ form
     t.litter = segs.size() > 1 && is_mac_litter(segs.back());
     return true;
 }
@@ -650,7 +651,7 @@ void WebDavServer::serve(uintptr_t sock) {
                             if (d.access == DriveAccess::Off) continue;
                             const std::string letter = url_encode_segment(d.name);
                             ULARGE_INTEGER fr{}, tot{};
-                            GetDiskFreeSpaceExW(d.root.wstring().c_str(), &fr, &tot, nullptr);
+                            GetDiskFreeSpaceExW(wsm::core::long_path(d.root).c_str(), &fr, &tot, nullptr);
                             body += prop_entry(pre + "/" + letter + "/", d.name, true, 0, std::time(nullptr), fr.QuadPart,
                                                tot.QuadPart - fr.QuadPart, true);
                         }

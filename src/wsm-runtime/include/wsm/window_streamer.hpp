@@ -348,6 +348,9 @@ private:
     std::map<uint32_t, std::pair<int, int>> pid_offset_;  // host = runtime + offset
     std::mutex drag_mu_;
     SyntheticDrag drag_;        // the button drag_place holds; a user press releases and stops it (drag_mu_)
+    HeldPress last_held_;       // the last held press handled (input thread only): a double-click's first press
+    std::atomic<bool> left_down_{false};          // L-610 logging: the left button as last sent to macOS
+    std::atomic<int64_t> left_sent_ms_{0};
     uint32_t moving_wid_ = 0;   // L-610: its Mac window is being dragged to the Windows place; the Windows window stays (mu_)
     uint64_t resize_window_ = 0;                          // edge drag in progress (mu_)
     int64_t resize_end_ms_ = 0;                           // last edge drag ended (mu_)

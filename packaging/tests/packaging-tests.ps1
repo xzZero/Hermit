@@ -58,14 +58,14 @@ try {
     Check 'strip: no llvm-strip fails' $refused
 
     # The GPL source bundle takes only the patches the shipped build uses (qemu-manifest.json
-    # `patches`, reims-ctl's patch) and QEMU-SOURCES.txt; a deferred, unbuilt patch stays out.
+    # `patches`, reims-ctl's patches) and QEMU-SOURCES.txt; a deferred, unbuilt patch stays out.
     $manifest = Join-Path $packaging 'qemu-manifest.json'
     $bundled = @(Get-BundlePatchFiles (Join-Path $packaging 'patches') $manifest | ForEach-Object { Split-Path -Leaf $_ })
     $listed = @((Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json).patches)
     Check 'bundle: every manifest patch is taken' (@($listed | Where-Object { $bundled -notcontains $_ }).Count -eq 0)
-    Check 'bundle: QEMU-SOURCES.txt and the reims-ctl patch are taken' (($bundled -contains 'QEMU-SOURCES.txt') -and ($bundled -contains 'reims-ctl-windows-arm64-tcg.patch'))
+    Check 'bundle: QEMU-SOURCES.txt and the reims-ctl patches are taken' (($bundled -contains 'QEMU-SOURCES.txt') -and ($bundled -contains 'reims-ctl-windows-arm64-tcg.patch') -and ($bundled -contains 'reims-ctl-version-commit.patch'))
     Check 'bundle: the built WHPX reset-state patch is taken (L-224)' ($bundled -contains 'qemu-whpx-win10-reset-state.patch')
-    Check 'bundle: nothing else is taken' ($bundled.Count -eq $listed.Count + 2)
+    Check 'bundle: nothing else is taken' ($bundled.Count -eq $listed.Count + 3)
     $fakePatches = Join-Path $tmp 'fake-patches'
     New-Item -ItemType Directory -Path $fakePatches | Out-Null
     Set-Content -LiteralPath (Join-Path $fakePatches 'QEMU-SOURCES.txt') -Value 'x'
