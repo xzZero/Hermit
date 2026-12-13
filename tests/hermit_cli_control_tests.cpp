@@ -208,13 +208,19 @@ static int run() {
         return json_response(202, {{"ok", true}});
     }});
     // P4 X1: the app installer; three status polls, the last one done (ok unless the file says fail).
+    // hmt --xcode-install goes through hermitd's Xcode check (check_xcode_file): an Xcode 27 is
+    // refused there, and before macOS is set up the choice waits (pending).
     std::string xcode_body;
     int xcode_polls = 0;
-    router.add({"POST", "/api/apps/install", [&](const HttpRequest& r, const nlohmann::json& j) {
+    router.add({"POST", "/api/xcode/install", [&](const HttpRequest& r, const nlohmann::json& j) {
         record(r);
         xcode_body = j.dump();
         xcode_polls = 0;
-        return json_response(200, {{"ok", true}, {"job", 4}});
+        const std::string path = j.value("path", std::string());
+        if (path.find("Xcode_27") != std::string::npos)
+            return json_response(400, {{"ok", false}, {"error", "Xcode 27 runs only on Apple silicon Macs"}});
+        if (path.find("pending") != std::string::npos) return json_response(200, {{"ok", true}, {"pending", true}, {"version", "26.6"}});
+        return json_response(200, {{"ok", true}, {"job", 4}, {"version", "26.6"}});
     }});
     router.add({"GET", "/api/apps/install/status", [&](const HttpRequest&, const nlohmann::json&) {
         const int n = ++xcode_polls;
@@ -415,15 +421,28 @@ static int run() {
                 const int rc = hermit::run_xcode_install(parsed.opt, tok, port, out, err, std::chrono::milliseconds(5));
                 return Out{rc, out.str(), err.str()};
             };
+            std::ofstream(dir / "Xcode_27.0_Universal.xip") << "x";
+            std::ofstream(dir / "pending.xip") << "x";
             auto ok = xcode(L"Xcode_26.6_Universal.xip");
             const auto xb = nlohmann::json::parse(xcode_body);
             CHECK(ok.rc == 0 && ok.out == "Copying Xcode.xip\nUnpacking Xcode\nXcode is installed.\n");
-            CHECK(xb.at("accept_license") == true && xb.at("ios_platform") == true && xb.at("open_after") == false &&
-                  has(xb.at("path").get<std::string>(), "Xcode_26.6_Universal.xip"));
+            CHECK(calls.back() == "POST /api/xcode/install" && has(xb.at("path").get<std::string>(), "Xcode_26.6_Universal.xip"));
             auto bad = xcode(L"fail.xip");
             CHECK(bad.rc == 1 && has(bad.err, "only for Apple silicon"));
             auto missing = xcode(L"none.xip");
             CHECK(missing.rc == 1 && has(missing.err, "was not found"));
+            // check_xcode_xip's refusal reaches the user, and nothing is installed.
+            auto refused = xcode(L"Xcode_27.0_Universal.xip");
+            CHECK(refused.rc == 1 && has(refused.err, "Xcode 27 runs only on Apple silicon Macs") && !has(refused.out, "installed"));
+            auto waits = xcode(L"pending.xip");
+            CHECK(waits.rc == 0 && has(waits.out, "once macOS is set up"));
+            {   // I-28.3: a .xip on another computer is refused before hmt opens it or asks hermitd.
+                const size_t before = calls.size();
+                const auto parsed = hermit::parse_args({L"--xcode-install", L"\\\\nas.invalid\\share\\Xcode_26.6_Universal.xip", L"--accept-license"});
+                std::ostringstream out, err;
+                const int rc = hermit::run_xcode_install(parsed.opt, tok, port, out, err, std::chrono::milliseconds(5));
+                CHECK(rc == 1 && has(err.str(), "on another computer") && calls.size() == before);
+            }
             std::error_code ec;
             std::filesystem::remove_all(dir, ec);
         }

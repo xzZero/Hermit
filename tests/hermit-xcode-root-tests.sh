@@ -29,8 +29,14 @@ mkdir -p Xcode.app/Contents/Developer/usr/bin Xcode.app/Contents/MacOS
 printf '#!/bin/sh\nprintf "%%s\\n" "xcodebuild $0 $*" >> "$LOG"\n' > Xcode.app/Contents/Developer/usr/bin/xcodebuild
 chmod +x Xcode.app/Contents/Developer/usr/bin/xcodebuild
 EOF
+# ditto <src> <dst>: copies the app (an opened .dmg or an unpacked .zip) as given.
+printf '#!/bin/sh\nprintf "%%s\\n" "ditto $* (in $PWD)" >> "$LOG"\ncp -R "$1" "$2"\n' > "$base/bin/ditto"
 chmod +x "$base/bin/"*
 printf 'xar!' > "$base/7-Xcode_26.6_Universal.xip"
+# The Xcode a .dmg or .zip held, as wsm-install.sh (root) found it in its own work folder.
+mkdir -p "$base/work/Xcode.app/Contents/Developer/usr/bin" "$base/work/Xcode.app/Contents/MacOS"
+printf '#!/bin/sh\nprintf "%%s\\n" "xcodebuild $0 $*" >> "$LOG"\n' > "$base/work/Xcode.app/Contents/Developer/usr/bin/xcodebuild"
+chmod +x "$base/work/Xcode.app/Contents/Developer/usr/bin/xcodebuild"
 
 # run <case> <licence> [VAR=value...]: a fresh /Applications and stage root, then the script.
 run() {
@@ -38,7 +44,7 @@ run() {
     rm -rf "$base/apps" "$base/lib"; mkdir -p "$base/apps"
     LOG=$base/$case.log; : > "$LOG"
     out=$(env "$@" PATH="$base/bin:/usr/bin:/bin" LOG="$LOG" HERMIT_APPS_DIR="$base/apps" HERMIT_STAGE_ROOT="$base/lib/Hermit/xcode-stage" \
-          HERMIT_PLISTBUDDY="$base/bin/PlistBuddy" sh -s -- "$base/7-Xcode_26.6_Universal.xip" 7 wsm "$licence" < "$script" 2>&1)
+          HERMIT_PLISTBUDDY="$base/bin/PlistBuddy" sh -s -- "${SRC-$base/7-Xcode_26.6_Universal.xip}" 7 wsm "$licence" < "$script" 2>&1)
     rc=$?
 }
 line() { grep -n -m1 -- "$1" "$LOG" | cut -d: -f1; }
@@ -83,6 +89,27 @@ refused not-xcode 'Xcode is not Xcode' BUNDLE_ID=com.example.Other
 refused parent-writable "$base/lib/Hermit must belong to root and be writable only by root" 'STAT_OUT=root 775'
 refused parent-not-root "$base/lib/Hermit must belong to root" 'STAT_OUT=wsm 755'
 
+# Review (after #27/#28): Xcode from a .dmg or .zip takes the same root path. Root copies the app
+# into its stage, and every step after that is the .xip's: chown, Apple's signature, xcodebuild
+# from the stage, the move into /Applications last.
+SRC=$base/work/Xcode.app run from-app accept
+check test "$rc" = 0
+check grep -qx "XCODE $base/apps/Xcode.app" <<< "$out"
+check test -x "$base/apps/Xcode.app/Contents/Developer/usr/bin/xcodebuild"
+check test -d "$base/work/Xcode.app"   # wsm-install.sh's own folder: it removes that itself
+check test ! -e "$stage"
+check grep -q "^ditto $base/work/Xcode.app $stage/Xcode.app" "$LOG"
+check test "$(grep -c '^xip' "$LOG")" = 0
+check grep -qx "codesign --verify --deep --strict --test-requirement==anchor apple $stage/Xcode.app" "$LOG"
+check grep -qx "xcodebuild $stage/Xcode.app/Contents/Developer/usr/bin/xcodebuild -license accept" "$LOG"
+check test "$(grep -c "^xcodebuild $base/" "$LOG")" = "$(grep -c "^xcodebuild $stage/" "$LOG")"
+check test "$(line '^ditto')" -lt "$(line '^chown -R')"
+check test "$(line '^chown -R')" -lt "$(line '^codesign')"
+check test "$(line '^codesign')" -lt "$(line '^xcodebuild')"
+check test "$(line '^xcodebuild')" -lt "$(line '^xcode-select')"
+SRC=$base/work/Xcode.app refused from-app-unsigned 'Xcode.app is not signed by Apple, or it changed after it was unpacked' CODESIGN_FAIL=1
+SRC=$base/work/Xcode.app refused from-app-arm-only 'Xcode.app is built only for Apple silicon Macs (arm64)' LIPO_ARCHS=arm64
+
 case=stage-link
 rm -rf "$base/apps" "$base/lib"; mkdir -p "$base/apps" "$base/lib/Hermit" "$base/elsewhere"
 ln -s "$base/elsewhere" "$base/lib/Hermit/xcode-stage" 2>/dev/null
@@ -96,7 +123,8 @@ fi
 
 case=bad-args
 for args in "$base/7-Xcode_26.6_Universal.xip x wsm accept" "$base/7-Xcode_26.6_Universal.xip 7 'w;sm' accept" \
-            "$base/7-Xcode_26.6_Universal.dmg 7 wsm accept" "$base/missing.xip 7 wsm accept"; do
+            "$base/7-Xcode_26.6_Universal.dmg 7 wsm accept" "$base/missing.xip 7 wsm accept" \
+            "$base/missing.app 7 wsm accept" "$base/7-Xcode_26.6_Universal.xip.app 7 wsm accept"; do
     LOG=$base/bad.log; : > "$LOG"
     eval "set -- $args"
     env PATH="$base/bin:/usr/bin:/bin" LOG="$LOG" HERMIT_APPS_DIR="$base/apps" HERMIT_STAGE_ROOT="$base/lib/Hermit/xcode-stage" \
