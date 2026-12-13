@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.1 (unreleased)
+
+User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
+
+### Build
+
+- `reims-ctl.exe` and `reims-util.exe` are built from their pinned sources on GitHub's runner,
+  bit-identical across two builds and pinned by SHA-256, instead of being copied from WSM 0.2.6
+  (L-810). `reims-ctl --version` now names the reims-vgpu commit it was built from, and Hermit
+  checks the whole line. The GPU option ROM and kexts are reims-vgpu's own prebuilt files at the
+  same commit (unchanged bytes). The release build no longer downloads anything from WSM.
+
 ## 0.3.0 (unreleased)
 
 First Hermit release: a fork of WSM 0.2.6 that runs macOS in QEMU with WHPX and shows Mac apps
