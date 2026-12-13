@@ -23,6 +23,8 @@ endif()
 
 add_executable(hermit src/main.cpp)
 target_link_libraries(hermit PRIVATE hermit-cli-lib)
+# UTF-8 code page and long paths (TD-28, L-113), like every Hermit program.
+target_sources(hermit PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/hermit.manifest")
 set_target_properties(hermit PROPERTIES OUTPUT_NAME "${HERMIT_CLI_NAME}")
 
 # Version resource (ProductVersion = WSM_VERSION_LABEL), read by verify-release.ps1 (A2-7 L3).
