@@ -1,6 +1,6 @@
 #!/bin/sh
 # After Hermit made the macOS disk larger (qemu-img resize): grow the APFS container that holds / into the new
-# space. Runs inside macOS as the runtime user (passwordless sudo). Touches only the disk that
+# space. Runs inside macOS as root (hermitd's privileged login, 0.3.2). Touches only the disk that
 # holds the system's container: never OpenCore's or an installer's. Safe to run again.
 set -u
 info() { diskutil info -plist "$1" 2>/dev/null; }

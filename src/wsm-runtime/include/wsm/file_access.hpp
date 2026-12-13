@@ -38,8 +38,9 @@ inline std::string file_access_state(int exit_code, const std::string& out) {
 // is the long-standing pane id that System Settings (macOS 13 and later) still accepts, not a
 // documented Apple API, so the fallback opens System Settings itself and the UI always gives the
 // path in words.
+// A root command (launchctl asuser needs root): run it over Hermit's privileged login.
 inline std::string file_access_open_command() {
-    const std::string open = "sudo -n /bin/launchctl asuser $(id -u) /usr/bin/sudo -n -u \"$(id -un)\" /usr/bin/open ";
+    const std::string open = "/bin/launchctl asuser $(id -u wsm) /usr/bin/sudo -n -u wsm /usr/bin/open ";
     return open + "'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles' || " + open + "-b com.apple.systempreferences";
 }
 

@@ -149,7 +149,7 @@ LRESULT CALLBACK end_session_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         auto st = hook->runtime->status().state;
         if (st == wsm::runtime::RtState::Paused) { std::string e; hook->runtime->resume(e); Sleep(1500); }
         if (st == wsm::runtime::RtState::Running || st == wsm::runtime::RtState::Paused) {
-            hook->streamer->quick("sync; sudo shutdown -h now", nullptr, 8000);
+            hook->streamer->quick_root("sync; shutdown -h now", nullptr, 8000);
             for (int i = 0; i < 90 && hook->runtime->status().pid; ++i) Sleep(500);   // up to 45 s
         }
         ShutdownBlockReasonDestroy(h);
@@ -484,7 +484,7 @@ int main() {
                         const auto guest = wsm::runtime::parse_guest_epoch(out);
                         const int64_t host = static_cast<int64_t>(std::time(nullptr));
                         const auto fix = guest ? wsm::runtime::clock_fix_command(host, *guest) : std::nullopt;
-                        if (!fix || streamer.quick(*fix, nullptr, 5000, false) != 0) return;
+                        if (!fix || streamer.quick_root(*fix, nullptr, 5000, false) != 0) return;
                         wsm::runtime::append_log(wsm_root + "\\logs\\runtime.log",
                                                  "clock: guest was " + std::to_string(host - *guest) + " s off, set from host\n");
                     }).detach();
@@ -499,7 +499,7 @@ int main() {
                     !std::filesystem::exists(wsm_root + "\\runtime\\config\\setup-running")) {
                     idle_paused_at = 0;
                     runtime.resume(e);
-                    if (streamer.watching()) streamer.quick("sudo shutdown -h now", nullptr, 5000);
+                    if (streamer.watching()) streamer.quick_root("shutdown -h now", nullptr, 5000);
                     runtime.shutdown(e);
                     continue;
                 }
@@ -549,13 +549,10 @@ int main() {
                     bool zeroes = runtime.qmp("{\"execute\":\"query-block\"}", qb, 5000) &&
                                   (qb.find("\"detect_zeroes\": \"on\"") != std::string::npos ||
                                    qb.find("\"detect_zeroes\":\"on\"") != std::string::npos);
-                    const std::string cache = zeroes ? streamer.guest_cache() : std::string();
-                    if (zeroes && streamer.copy_to_guest(wsm_root + "\\src\\wsm-guest\\agent\\wsm-shrink.sh",
-                                                         cache + "/wsm-shrink.sh"))
-                        streamer.guest_exec("zsh ~/" + cache + "/wsm-shrink.sh", nullptr, 40 * 60 * 1000);
+                    if (zeroes) streamer.root_script("wsm-shrink.sh", "", nullptr, 40 * 60 * 1000);   // on stdin (H-27.1)
                     if (wsm::runtime::maintenance_can_shutdown(activity, foreground_requests.load(),
                             streamer.desktop_ready(), streamer.window_count(), installer.busy() || provisioner.busy() || streamer.launching())) {
-                        if (streamer.watching()) streamer.quick("sudo shutdown -h now", nullptr, 5000);
+                        if (streamer.watching()) streamer.quick_root("shutdown -h now", nullptr, 5000);
                         runtime.shutdown(e);
                         uint64_t b0 = 0, b1 = 0;
                         if (zeroes && runtime.compact(e, &b0, &b1)) {
@@ -687,6 +684,7 @@ int main() {
                                          [&] { return forwarder.forwarded(); }};
     routes_ctx.apply_keyboard = apply_keyboard;
     routes_ctx.apply_scroll = [&](bool natural) { streamer.set_natural_scroll(natural); };
+    routes_ctx.apply_wsm_sudo = [&](bool on) { return streamer.apply_wsm_sudo(on); };
     routes_ctx.request_quit = [] { request_tray_action(wsm::runtime::TrayAction::Quit); };   // P5 Q1
     wsm::runtime::register_wsmd_routes(router, routes_ctx);
     server.start();
@@ -709,14 +707,14 @@ int main() {
             ShellExecuteW(nullptr, L"open", manager.c_str(), nullptr, manager.parent_path().c_str(), SW_SHOWNORMAL);
         } else if (tray_action == static_cast<int>(wsm::runtime::TrayAction::StopRuntime)) {
             if (!provisioner.busy()) {
-                if (streamer.watching()) streamer.quick("sudo shutdown -h now", nullptr, 5000);
+                if (streamer.watching()) streamer.quick_root("shutdown -h now", nullptr, 5000);
                 std::string stop_error; runtime.shutdown(stop_error);
             }
         } else if (tray_action == static_cast<int>(wsm::runtime::TrayAction::Quit)) {
             // Finish normal guest shutdown when possible. During setup stop only our
             // supervised children; the image, partial downloads and disk stay on disk.
             if (!provisioner.busy()) {
-                if (streamer.watching()) streamer.quick("sudo shutdown -h now", nullptr, 5000);
+                if (streamer.watching()) streamer.quick_root("shutdown -h now", nullptr, 5000);
                 std::string stop_error; runtime.shutdown(stop_error);
             }
             forwarder.stop();

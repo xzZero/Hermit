@@ -15,8 +15,9 @@ process.on("unhandledRejection", (e) => { const s = String(e && e.stack || e); i
   const values = {
     "automount.enabled": true, "interop.enabled": true, "interop.appendWindowsPath": true,
     "network.localhostForwarding": true, "network.excludePorts": "", "user.default": "wsm",
-    "proxy.mode": "auto", "proxy.server": "", "proxy.bypass": "",
+    "proxy.mode": "auto", "proxy.server": "", "proxy.bypass": "", "user.passwordlessSudo": true,
   };
+  let privileged = false;
   const posts = [];
   let faState = "off", failInterop = false;
   let openCfgReply = () => reply({ ok: true, path: "C:\\Users\\x\\.hermitconfig" });
@@ -34,7 +35,7 @@ process.on("unhandledRejection", (e) => { const s = String(e && e.stack || e); i
       return reply({ ok: true, applies: body.key === "user.default" || body.key === "interop.enabled" ? "now" : "restart" });
     }
     if (path === "/api/settings/hermitconfig")
-      return reply({ path: "C:\\Users\\x\\.hermitconfig", values, interop_allow: ["code", "explorer"], warnings: [],
+      return reply({ path: "C:\\Users\\x\\.hermitconfig", values, interop_allow: ["code", "explorer"], warnings: [], privileged_login: privileged,
                      applies: { "automount.enabled": "restart", "interop.enabled": "now", "user.default": "now" } });
     if (path === "/api/settings/hermitconfig/open") { posts.push({ openCfg: true, body: init.body }); return openCfgReply(); }
     if (path === "/api/settings/file-access") return reply({ state: faState });
@@ -55,6 +56,20 @@ process.on("unhandledRejection", (e) => { const s = String(e && e.stack || e); i
   check($("cfg-interop-allow").textContent === "Allowed: code, explorer", "allowlist read-only text: " + $("cfg-interop-allow").textContent);
   check(!$("cfg-interop-allow").onclick && !$("cfg-interop-allow-save").onclick, "no control writes the allowlist");
   check($("cfg-path").textContent === "C:\\Users\\x\\.hermitconfig", "file path shown on Developer");
+
+  // 0.3.2 passwordless sudo: locked on, with "needs one repair", until Hermit's own login works.
+  check($("cfg-user-sudo").textContent === "On" && $("cfg-user-sudo").disabled === true, "sudo switch locked on");
+  check($("cfg-user-sudo-note").textContent.startsWith("Needs one repair"), "repair note: " + $("cfg-user-sudo-note").textContent);
+  privileged = true;
+  await w.ctx.refreshHermitConfig(); await settle();
+  check($("cfg-user-sudo").disabled === false && $("cfg-user-sudo-note").textContent === "", "sudo switch free once the login works");
+  await $("cfg-user-sudo").click(); await settle();
+  check(posts.length === 1 && posts[0].key === "user.passwordlessSudo" && posts[0].value === false, "sudo off posted: " + JSON.stringify(posts[0]));
+  check($("cfg-user-sudo").textContent === "Off", "sudo switch shows off");
+  privileged = false;   // off in the file but no login (a restored disk): on can be set again
+  await w.ctx.refreshHermitConfig(); await settle();
+  check($("cfg-user-sudo").disabled === false, "an off setting can always be turned back on");
+  posts.length = 0;
 
   // toggle_posts_key: one key, a boolean, then the refreshed state.
   await $("cfg-automount").click(); await settle();
@@ -129,7 +144,7 @@ process.on("unhandledRejection", (e) => { const s = String(e && e.stack || e); i
   // switch_roles and markup: every switch is a role="switch" with an accessible name; no Save buttons.
   const html = require("fs").readFileSync(require("path").join(require("path").dirname(file), "index.html"), "utf8");
   for (const id of ["cfg-automount", "cfg-forwarding", "cfg-interop", "cfg-interop-path", "cfg-proxy-mode", "cfg-proxy-manual", "cfg-interop-allow",
-                    "cfg-warnings", "cfg-open", "file-access-open", "file-access-check", "file-access-state", "cfg-exclude-ports-error", "cfg-user-default-error"])
+                    "cfg-warnings", "cfg-open", "cfg-user-sudo", "cfg-user-sudo-note", "file-access-open", "file-access-check", "file-access-state", "cfg-exclude-ports-error", "cfg-user-default-error"])
     check(html.includes(`id="${id}"`), "index.html has #" + id);
   for (const id of ["cfg-exclude-ports-save", "cfg-user-default-save", "cfg-proxy-server-save", "cfg-proxy-bypass-save"])
     check(!html.includes(`id="${id}"`), "no Save button #" + id);

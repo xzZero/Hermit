@@ -67,10 +67,16 @@ inline std::string ssh_trust_options(const std::string& root) {
     return std::string(" -o StrictHostKeyChecking=accept-new -o \"UserKnownHostsFile=\\\"") + guest_known_hosts(root).string() +
            "\\\"\" -o HostKeyAlias=" + wsm::product::kGuestHostKeyAlias;
 }
+// Written by hermitd once Hermit's privileged login (_hermit, guest_privileged.hpp) works on this
+// instance; removed when it stops working, and with the host key for a new disk.
+inline std::filesystem::path privileged_login_marker(const std::string& root) {
+    return active_vm(root).guest_dir() / "privileged-login";
+}
 // A new disk has a new host key: called only before setup creates the runtime.
 inline void forget_guest_host_key(const std::string& root) {
     std::error_code ec;
     std::filesystem::remove(guest_known_hosts(root), ec);
+    std::filesystem::remove(privileged_login_marker(root), ec);
 }
 inline const char* ssh_tools_missing_message() {
     return "OpenSSH tools (ssh, scp and ssh-keygen) were not found. Hermit looks in Windows System32\\OpenSSH and Program Files\\OpenSSH. Install Windows' OpenSSH Client (Settings > System > Optional features), then try again. Your macOS disk is kept.";
