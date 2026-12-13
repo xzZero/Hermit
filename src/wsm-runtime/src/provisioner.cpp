@@ -1295,7 +1295,7 @@ bool Provisioner::skip_setup_assistant_via_ssh() const {
     const std::string cmd = ssh_tool_command("ssh") + " -i \"" + key + "\"" +
         " -o IdentitiesOnly=yes -o BatchMode=yes" + ssh_trust_options(root_) + " -o LogLevel=ERROR"
         " -o ConnectTimeout=8 -p " + std::to_string(runtime_ssh_port(root_, vm_)) +
-        " wsm@127.0.0.1 \"printf %s " + guest_command_base64(script) + " | base64 -D | sudo -n /bin/sh\"";
+        " _hermit@127.0.0.1 \"printf %s " + guest_command_base64(script) + " | base64 -D | sudo -n /bin/sh\"";
     return run_quiet(cmd, 30000) == 0;
 }
 
@@ -1305,24 +1305,25 @@ bool Provisioner::request_guest_restart() const {
     const std::string cmd = ssh_tool_command("ssh") + " -i \"" + key + "\"" +
         " -o IdentitiesOnly=yes -o BatchMode=yes" + ssh_trust_options(root_) + " -o LogLevel=ERROR"
         " -o ConnectTimeout=8 -p " + std::to_string(runtime_ssh_port(root_, vm_)) +
-        " wsm@127.0.0.1 \"sudo -n /sbin/shutdown -r now\"";
+        " _hermit@127.0.0.1 \"sudo -n /sbin/shutdown -r now\"";
     return run_quiet(cmd, 15000) == 0;
 }
 
 bool Provisioner::ssh_ok(uint32_t timeout_ms, bool require_desktop) const {
     const std::string key = ssh_private_key_path(root_);
     if (key.empty()) return false;
-    std::string cmd = ssh_tool_command("ssh") + " -i \"" + key + "\"" +
+    const std::string ssh = ssh_tool_command("ssh") + " -i \"" + key + "\"" +
                       " -o IdentitiesOnly=yes -o BatchMode=yes" + ssh_trust_options(root_) + " -o LogLevel=ERROR"
-                      " -o ConnectTimeout=8 -p " + std::to_string(runtime_ssh_port(root_, vm_)) +
-                      // sshd answers before anyone is signed in: ready means WSM's account owns the
-                      // desktop (auto-login got past any first-run screen) and sudo needs no password.
-                      " wsm@127.0.0.1 \"sudo -n true";
+                      " -o ConnectTimeout=8 -p " + std::to_string(runtime_ssh_port(root_, vm_));
+    // sshd answers before anyone is signed in: ready means WSM's account owns the desktop
+    // (auto-login got past any first-run screen) and Hermit's privileged login has sudo without a
+    // password (0.3.2: a runtime without it needs the first-boot setup, which makes it).
+    std::string cmd = ssh + " wsm@127.0.0.1 \"true";
     if (require_desktop) cmd += " && [ \\\"$(stat -f %Su /dev/console)\\\" = wsm ] && "
                                "pgrep -x Finder >/dev/null && ! pgrep -x 'Setup Assistant' >/dev/null && "
                                "! pgrep -x SetupAssistantSpringboard >/dev/null";
     cmd += "\"";
-    return run_quiet(cmd, timeout_ms) == 0;
+    return run_quiet(cmd, timeout_ms) == 0 && run_quiet(ssh + " _hermit@127.0.0.1 \"sudo -n true\"", timeout_ms) == 0;
 }
 
 bool Provisioner::ssh_signin_status(uint32_t timeout_ms, std::string& summary) const {
@@ -1331,7 +1332,7 @@ bool Provisioner::ssh_signin_status(uint32_t timeout_ms, std::string& summary) c
     const std::string cmd = ssh_tool_command("ssh") + " -i \"" + key + "\"" +
         " -o IdentitiesOnly=yes -o BatchMode=yes" + ssh_trust_options(root_) + " -o LogLevel=ERROR"
         " -o ConnectTimeout=8 -p " + std::to_string(runtime_ssh_port(root_, vm_)) +
-        " wsm@127.0.0.1 \"sudo -n true && echo console=$(stat -f %Su /dev/console) "
+        " wsm@127.0.0.1 \"echo console=$(stat -f %Su /dev/console) "
         "finder=$(pgrep -x Finder | wc -l | tr -d ' ') "
         "sa=$(pgrep -x 'Setup Assistant' | wc -l | tr -d ' ') "
         "sb=$(pgrep -x SetupAssistantSpringboard | wc -l | tr -d ' ') "
@@ -1347,7 +1348,7 @@ void Provisioner::adopt_account_password() {
     const std::string cmd = ssh_tool_command("ssh") + " -i \"" + key + "\"" +
         " -o IdentitiesOnly=yes -o BatchMode=yes" + ssh_trust_options(root_) + " -o LogLevel=ERROR"
         " -o ConnectTimeout=8 -p " + std::to_string(runtime_ssh_port(root_, vm_)) +
-        " wsm@127.0.0.1 \"sudo -n /usr/bin/od -An -v -tx1 /private/etc/kcpassword\"";
+        " _hermit@127.0.0.1 \"sudo -n /usr/bin/od -An -v -tx1 /private/etc/kcpassword\"";
     const std::string pw = key.empty() || run_quiet_capture(cmd, 30000, od) != 0 ? std::string() : kc_password_from_od(od);
     if (pw.empty()) { log("runtime password: the account's automatic-login password could not be read; Hermit's stays saved"); return; }
     if (!wsm::core::write_secret_file(current().guest_dir().string() + "\\password", pw))
@@ -1486,9 +1487,10 @@ bool Provisioner::wait_for_first_sign_in() {
     auto unstick_account_updater = [&]() {
         const std::string key = ssh_private_key_path(root_);
         if (key.empty()) return false;
-        const std::string cmd = ssh_tool_command("ssh") + " -i \"" + key + "\"" +
+        const std::string ssh = ssh_tool_command("ssh") + " -i \"" + key + "\"" +
             " -o IdentitiesOnly=yes -o BatchMode=yes" + ssh_trust_options(root_) + " -o LogLevel=ERROR"
-            " -o ConnectTimeout=8 -p " + std::to_string(runtime_ssh_port(root_, vm_)) +
+            " -o ConnectTimeout=8 -p " + std::to_string(runtime_ssh_port(root_, vm_));
+        const std::string cmd = ssh +
             " wsm@127.0.0.1 \"V=$(defaults read /System/Library/CoreServices/SystemVersion ProductVersion 2>/dev/null); "
             "B=$(defaults read /System/Library/CoreServices/SystemVersion ProductBuildVersion 2>/dev/null); "
             "if [ -n \\\"$V\\\" ] && [ -n \\\"$B\\\" ]; then "
@@ -1497,11 +1499,12 @@ bool Provisioner::wait_for_first_sign_in() {
             "defaults write com.apple.loginwindow lastUpdatedBuildVersion -string \\\"$B\\\"; "
             "defaults write com.apple.loginwindow lastUpdatedSystemVersion -string \\\"$V\\\"; "
             "defaults write com.apple.UserAccountUpdater lastUpdatedBuildVersion -string \\\"$B\\\"; "
-            "defaults write com.apple.UserAccountUpdater lastUpdatedSystemVersion -string \\\"$V\\\"; fi; "
-            "sudo -n pkill -TERM -x IndexSettings 2>/dev/null; "
+            "defaults write com.apple.UserAccountUpdater lastUpdatedSystemVersion -string \\\"$V\\\"; fi; true\"";
+        // The user's own stamps above; the stops below as root, over Hermit's privileged login.
+        const std::string stop = ssh + " _hermit@127.0.0.1 \"sudo -n pkill -TERM -x IndexSettings 2>/dev/null; "
             "sudo -n pkill -TERM -x languageassetd 2>/dev/null; sleep 2; "
             "sudo -n pkill -9 -x UserAccountUpdater 2>/dev/null; true\"";
-        return run_quiet(cmd, 15000) == 0;
+        return run_quiet(cmd, 15000) == 0 && run_quiet(stop, 15000) == 0;
     };
     auto save_signin_screen = [&]() {
         std::vector<uint8_t> snap; int sw = 0, sh = 0;

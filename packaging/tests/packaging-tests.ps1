@@ -233,6 +233,15 @@ try {
     Check 'release.yml configures with -DWSM_VERSION_LABEL=$env:HERMIT_VERSION' ($yml -match '(?m)^\s+run: cmake -S \. -B build/release [^\r\n]*"-DWSM_VERSION_LABEL=\$env:HERMIT_VERSION"')
     # Run 49068439164: '$pre = if (...) { @(''--prerelease'') }' is a string, and @pre splat it per character.
     Check 'release.yml passes --prerelease as one argument' ($yml.Contains("`$pre = @(if (`$v -match '-') { '--prerelease' })"))
+    # v0.3.2's sign job: "Could not read private key" from a pasted secret. The sign step cleans the
+    # value (CRs, blank and padded lines; base64 of the whole PEM without a BEGIN line), checks it
+    # with openssl pkey -noout and never prints it.
+    $signStep = [regex]::Match($yml, "(?ms)^      - name: Sign SHA256SUMS[^\r\n]*\r?\n(.*?)(?=^      - |\z)").Groups[1].Value
+    Check 'release.yml sign step strips CRs from the key' ($signStep.Contains("tr -d '\r'"))
+    Check 'release.yml sign step decodes a key without a BEGIN line as base64' ($signStep.Contains('-----BEGIN') -and $signStep.Contains('base64 -d'))
+    Check 'release.yml sign step checks the key with openssl pkey -noout' ($signStep -match 'openssl pkey -in "\$d/key\.pem" -noout' -and $signStep.Contains('HERMIT_RELEASE_SIGNING_KEY is not a valid PEM private key'))
+    $keyEchoes = @(($signStep -split "`n") | Where-Object { $_ -match '\b(echo|printf)\b.*\$\{?(HERMIT_RELEASE_SIGNING_KEY|key)\b' -and $_ -notmatch '[|>]' })
+    Check 'release.yml sign step never echoes the key (only into a pipe or file, no set -x)' ($signStep -and $keyEchoes.Count -eq 0 -and $signStep -notmatch 'set -[a-z]*x')
     Check 'release-local.ps1 checks $v before it configures' ($rl.IndexOf('$v -ne $cmake -and') -ge 0 -and $rl.IndexOf('$v -ne $cmake -and') -lt $rl.IndexOf("Step 'Configure'"))
 
     # No parameter has a machine-specific default (no drive-letter path in the param block): without

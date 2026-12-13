@@ -17,7 +17,7 @@ mkdir -p "$base/bin" "$base/Xcode.app/Contents/Developer/usr/bin" "$base/Xcode.a
 for t in sudo xcode-select dseditgroup lipo; do
     printf '#!/bin/sh\nprintf "%%s\\n" "%s $*" >> "$LOG"\n' "$t" > "$base/bin/$t"
 done
-printf '[ "$1" = -n ] && shift\nexec "$@"\n' >> "$base/bin/sudo"
+printf 'while :; do case $1 in -n|-H) shift ;; -u) shift 2 ;; *) break ;; esac; done\nexec "$@"\n' >> "$base/bin/sudo"
 printf 'echo "$LIPO_ARCHS"\n' >> "$base/bin/lipo"
 printf '#!/bin/sh\nprintf "%%s\\n" "xcodebuild $*" >> "$LOG"\n' > "$base/Xcode.app/Contents/Developer/usr/bin/xcodebuild"
 chmod +x "$base/bin/"* "$base/Xcode.app/Contents/Developer/usr/bin/xcodebuild"
@@ -50,6 +50,15 @@ check test "$(grep -c '^sudo .*-downloadPlatform' "$LOG")" = 0   # as the user, 
 run ios-no-consent "" 1 xcode_first_launch "$base/Xcode.app"
 check test "$(grep -c -- '-downloadPlatform\|-license' "$LOG")" = 0
 
+# 0.3.2: hermitd runs the install as root (its privileged login); the iOS platform still
+# downloads as the macOS user, and the licence steps run as root without sudo's help.
+printf '#!/bin/sh\necho 0\n' > "$base/bin/id"; chmod +x "$base/bin/id"
+run ios-as-root accept 1 xcode_first_launch "$base/Xcode.app"
+check grep -qx "sudo -n -u wsm -H $base/Xcode.app/Contents/Developer/usr/bin/xcodebuild -downloadPlatform iOS -architectureVariant universal" "$LOG"
+check grep -qx 'xcodebuild -downloadPlatform iOS -architectureVariant universal' "$LOG"
+check grep -qx 'xcodebuild -license accept' "$LOG"
+rm -f "$base/bin/id"
+
 # host_gone (P7-S1): the host's ssh timeout closes the script's stdout/stderr while ditto runs.
 # The next STAGE line must not kill the script (SIGPIPE) before Xcode's first-launch steps.
 # The writer first fills the pipe until a write fails, so the reader is surely gone (no sleep).
@@ -72,5 +81,44 @@ LIPO_ARCHS='x86_64 arm64' run universal "" "" intel_runnable "$base/Xcode.app"
 check test "$rc" = 0
 LIPO_ARCHS='' run unknown "" "" intel_runnable "$base/Xcode.app"
 check test "$rc" = 0
+# Review M-27.5: root installs only its own copy of the user's file: a plain file (no link), in
+# root's work folder, with the SHA-256 hermitd sent. A swapped or changed file is refused.
+check grep -q '^take_input()' "$base/part.sh"
+mkdir -p "$base/inbox" "$base/work"
+printf 'app bytes\n' > "$base/inbox/A.zip"
+sum=$(sha256sum "$base/inbox/A.zip" | cut -d' ' -f1)
+take() {   # <case> <sha> <file>: runs take_input, prints the input path it chose
+    case=$1
+    out=$(work="$base/work" HERMIT_INSTALL_SHA256="$2" HERMIT_INSTALL_SIZE="${size-10}" WSM_SHA256=sha256sum PATH="$base/bin:$PATH" \
+          sh -c '. "$0"; take_input "$1" && echo "INPUT=$input"' "$base/part.sh" "$3" 2>&1)
+    rc=$?
+}
+take same "$sum" "$base/inbox/A.zip"
+check test "$rc" = 0
+check grep -qx "INPUT=$base/work/A.zip" <<< "$out"
+check cmp -s "$base/inbox/A.zip" "$base/work/A.zip"
+take changed "0000000000000000000000000000000000000000000000000000000000000000" "$base/inbox/A.zip"
+check test "$rc" != 0
+check test ! -e "$base/work/A.zip"
+check grep -q "^ERROR " <<< "$out"
+MSYS=winsymlinks:native ln -s "$base/inbox/A.zip" "$base/inbox/L.zip"
+take link "$sum" "$base/inbox/L.zip"
+check test "$rc" != 0
+check test ! -e "$base/work/L.zip"
+take missing_sum "" "$base/inbox/A.zip"
+check test "$rc" != 0
+# Review L-27.7: read as the user only, never by root's cp (it would follow a link swapped in after
+# the check), and never more than the size hermitd sent (a FIFO or device could fill the disk).
+check test "$(grep -c 'cp -c' "$base/part.sh")" = 0
+cp "$base/inbox/A.zip" "$base/sum.zip"; printf 'more' >> "$base/inbox/A.zip"   # grown after hashing
+take grown "$sum" "$base/inbox/A.zip"
+check test "$rc" = 0
+check cmp -s "$base/work/A.zip" "$base/sum.zip"   # only the sent size was read
+cp "$base/sum.zip" "$base/inbox/A.zip"
+size= take no_size "$sum" "$base/inbox/A.zip"
+check test "$rc" != 0
+size=10 take sized "$sum" "$base/inbox/A.zip"
+check test "$rc" = 0
+
 [ "$fail" = 0 ] && echo "hermit-install-xcode-tests: ok"
 exit $fail

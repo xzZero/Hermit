@@ -30,7 +30,7 @@ qemu-usb-kbd-1ms.patch (WSM: usb-kbd's high-speed endpoint is polled every 1 ms,
 qemu-hid-fkeys.patch (Hermit L-601: usb-kbd's scancode-to-HID table puts F13-F24 and Menu
   on their own USB keys; it put F13-F15 on F17-F19 and dropped F16-F24 and Menu. Only those
   13 table entries change.)
-qemu-hid-consumer-volume.patch (Hermit 0.3.3: usb-kbd gains a second HID interface, Consumer
+qemu-hid-consumer-volume.patch (Hermit 0.3.4: usb-kbd gains a second HID interface, Consumer
   Control, with Volume Increment/Decrement; qcodes volumeup/volumedown go there instead of
   the keyboard page's 0x80/0x81, which macOS ignores. Interface 0, the boot keyboard, keeps
   its descriptors and 8-byte reports.)
@@ -61,7 +61,7 @@ and packaging/build-release.ps1 accepts. Since 0.3.0 that pin is a runner pin
 qemu-usbdk-backend.patch, two more runs (49061783750, 49061786783) built it bit-identical
 (stripped 138e2ecf6dde1e1775375200c5f41276b47657ed907feaa3f8a29fe035f2a1fd). Since 0.3.1, with
 qemu-hid-fkeys.patch, two runs (49078268412, 49078278558) built it bit-identical (stripped
-c445ac571cfd4e067a8dbd50bae7cb5adc9b8664e8cc5520fa19a995d196b28e). Since 0.3.3, with
+c445ac571cfd4e067a8dbd50bae7cb5adc9b8664e8cc5520fa19a995d196b28e). Since 0.3.4, with
 qemu-hid-consumer-volume.patch, two runs (49086942197, 49086944285) built it bit-identical
 (stripped 16ee9f4ab1dd5bc056bcade3bff4ea84fe15135a9c0ccb203497a459a16044d3); with
 qemu-hid-held-keys.patch, two runs (49114853313, 49114856220) built it bit-identical, stripped
