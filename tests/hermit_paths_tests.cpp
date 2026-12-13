@@ -1,5 +1,6 @@
 // Host path mapping against the vector table shared with the guest hmtpath tool.
 #include "wsm/guest_paths.hpp"
+#include "wsm/paths.hpp"
 
 #include <windows.h>
 
@@ -55,6 +56,21 @@ int main() {
     // Invalid UTF-16 (lone surrogate) and invalid UTF-8 are rejected, not mangled.
     if (windows_to_guest(shares, std::wstring(L"C:\\a") + wchar_t(0xD800))) { ++failures; std::cerr << "FAIL lone surrogate\n"; }
     if (guest_to_windows(shares, "/Volumes/C/\xff")) { ++failures; std::cerr << "FAIL invalid UTF-8\n"; }
+    // L-113: long_path gives the \\?\ form Win32 opens past MAX_PATH, normalized as Win32 would.
+    {
+        using wsm::core::long_path;
+        const std::wstring deep = L"C:\\" + std::wstring(300, L'd');
+        const auto check = [&](const std::wstring& in, const std::wstring& want) {
+            if (long_path(in).native() != want) { ++failures; std::cerr << "FAIL long_path [" << narrow(in) << "] got [" << narrow(long_path(in).native()) << "]\n"; }
+        };
+        check(deep, L"\\\\?\\" + deep);
+        check(L"C:/a/./b/../c.", L"\\\\?\\C:\\a\\c");                 // separators, "." and "..", trailing dot
+        check(L"\\\\server\\s\\x", L"\\\\?\\UNC\\server\\s\\x");
+        check(L"\\\\?\\C:\\x", L"\\\\?\\C:\\x");                     // already prefixed
+        check(L"\\\\.\\pipe\\p", L"\\\\.\\pipe\\p");
+        check(L"NUL", L"NUL");                                       // a device stays a device
+        check(L"", L"");
+    }
     if (count < 30) { std::cerr << "only " << count << " vectors read\n"; return 1; }
     if (failures) return 1;
     std::cout << "hermit_paths_tests: " << count << " vectors ok\n";
