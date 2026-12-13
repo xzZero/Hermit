@@ -48,6 +48,7 @@ run accept accept
 check test "$rc" = 0
 check test -x "$base/apps/Xcode.app/Contents/Developer/usr/bin/xcodebuild"
 check test ! -e "$stage"
+check grep -qx "XCODE $base/apps/Xcode.app" <<< "$out"   # the host reports this app
 check grep -qx "xip --expand $base/7-Xcode_26.6_Universal.xip (in $stage)" "$LOG"
 check grep -qx "chown -R root:wheel $stage/Xcode.app" "$LOG"
 check grep -qx "codesign --verify --deep --strict --test-requirement==anchor apple $stage/Xcode.app" "$LOG"
