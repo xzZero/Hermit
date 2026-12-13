@@ -20,6 +20,11 @@ User notes: [docs/release/0.3.2-notes.md](docs/release/0.3.2-notes.md).
 - New `[user] passwordlessSudo` (default true), also a switch on Settings > Interop: writes or
   removes `/etc/sudoers.d/wsm` (checked with `visudo`, one rename). Off is refused until the
   privileged login works, and the guest script removes the rule only over that login.
+- `hmt-raise` requests (L-4.1/L-9.1): hermitd writes `raise.req` as root, over the privileged
+  login, into `/var/run/hermit` (root:wheel, 755; the file 644, written whole and renamed).
+  `hmt-raise` reads requests only from there and refuses a request folder or file that is not
+  root's or is writable by group or others, so no other process of the macOS user can make it raise
+  or close a window. `raise.out` stays in the user's cache folder, with the per-request nonce.
 
 ### Build
 

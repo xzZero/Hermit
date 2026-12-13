@@ -87,7 +87,7 @@ if ! cmp -s "$tmp/hmt-raise.js" "$raise_app/Contents/Resources/hmt-raise.js"; th
     { [ -n "$root" ] || $sudo chown -R root:wheel "$raise_app"; } &&
     # One start now, in the background: the first start of a new app can be slow (49 s once on a busy
     # Tahoe guest), longer than hermitd waits. Its old request is stale, so nothing is raised.
-    { [ -n "$root" ] || $sudo /bin/launchctl asuser "$(id -u)" $sudo -u "$(id -un)" /usr/bin/open -g "$raise_app" & }
+    { [ -n "$root" ] || $sudo /bin/launchctl asuser "$(id -u wsm)" $sudo -u wsm /usr/bin/open -g "$raise_app" & }
     ) > "$tmp/raise.log" 2>&1 || { echo "hermit-guest-setup: warning: hmt-raise was not built" >&2; cat "$tmp/raise.log" >&2; }
 fi
 

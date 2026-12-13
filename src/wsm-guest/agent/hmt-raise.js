@@ -3,9 +3,11 @@
 // windows are stacked exactly on top of each other (no title bar to click).
 // hermit-guest-setup.sh builds it into /usr/local/hermit/libexec/hmt-raise.app, an applet that
 // LaunchServices starts, so macOS keeps the Accessibility permission for hmt-raise itself.
-// hermitd writes "<pid> <window number> <nonce>" to ~/Library/Caches/Hermit/raise.req, opens the
-// app and reads the first line of raise.out, "<nonce> <answer>" (the nonce is new per request, so
-// hermitd never takes an older run's answer for this one). "<pid> <window number> <nonce> close"
+// hermitd, as root, writes "<pid> <window number> <nonce>" to /var/run/hermit/raise.req, opens the
+// app and reads the first line of ~/Library/Caches/Hermit/raise.out, "<nonce> <answer>" (the nonce
+// is new per request, so hermitd never takes an older run's answer for this one). Only root can
+// write the request (L-4.1/L-9.1): a request folder or file that is not root's, or that group or
+// others can write, is refused, so no other process of the user can make it raise or close a window. "<pid> <window number> <nonce> close"
 // (L-604, Close with no visible title spot) raises that window the same way, then presses its
 // close button.
 //   ok        the window is now the app's front window and the app is frontmost (close: and its
@@ -19,9 +21,11 @@ ObjC.import('AppKit');
 ObjC.import('ApplicationServices');
 ObjC.import('CoreGraphics');
 
+var reqDir = '/var/run/hermit/';
+
 function run() {
     var dir = ObjC.unwrap($.NSHomeDirectory()) + '/Library/Caches/Hermit/', req = {nonce: ''}, result;
-    try { result = raise(dir, req); } catch (e) { result = 'error ' + String(e).replace(/\s+/g, ' '); }
+    try { result = raise(reqDir, req); } catch (e) { result = 'error ' + String(e).replace(/\s+/g, ' '); }
     $((req.nonce ? req.nonce + ' ' + result : result) + '\n').writeToFileAtomicallyEncodingError(dir + 'raise.out', true, $.NSUTF8StringEncoding, null);
 }
 
@@ -45,8 +49,16 @@ function both(x, cast, f) {
     try { return f(x); } catch (e) { return f(cast(x)); }
 }
 
+// True when path is a plain file or folder (type; links are not followed) that root owns and only
+// root can write.
+function rootOnly(path, type) {
+    var a = ObjC.deepUnwrap($.NSFileManager.defaultManager.attributesOfItemAtPathError(path, null));
+    return !!a && a.NSFileType === type && a.NSFileOwnerAccountID === 0 && (a.NSFilePosixPermissions & 0o022) === 0;
+}
+
 function raise(dir, out) {
     var path = dir + 'raise.req';
+    if (!(rootOnly(reqDir, 'NSFileTypeDirectory') && rootOnly(path, 'NSFileTypeRegular'))) return 'error request not root-only';
     var req = $.NSString.stringWithContentsOfFileEncodingError(path, $.NSUTF8StringEncoding, null);
     var a = (req && !req.isNil()) ? ObjC.unwrap(req).trim().split(/\s+/) : [];
     var pid = Number(a[0]), wid = Number(a[1]), close = a[3] === 'close';

@@ -1510,7 +1510,7 @@ bool WindowStreamer::raise_window(const RaiseRequest& r) {
     char nonce[33];
     std::snprintf(nonce, sizeof nonce, "%08x%08x%08x%08x", rd(), rd(), rd(), rd());
     std::string out;
-    quick(guest_raise_command(r.pid, r.wid, nonce, r.close), &out, 8000);
+    quick_root(guest_raise_command(r.pid, r.wid, nonce, r.close), &out, 8000);
     const GuestRaise result = parse_guest_raise(out, nonce);
     RaiseFollowUp follow;
     bool log = false;
