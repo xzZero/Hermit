@@ -84,6 +84,12 @@ int main() {
     // L-604: "<pid> <wid> <nonce> close" presses that window's close button (AXCloseButton, AXPress).
     CHECK(files->raise.find("a[3] === 'close'") != std::string::npos);
     CHECK(files->raise.find("$('AXCloseButton')") != std::string::npos && files->raise.find("$('AXPress')") != std::string::npos);
+    // L-9.2: it presses the close button of the app's main window only, and only when that window's
+    // position and size match the target's window-server bounds; never the element it raised last.
+    CHECK(files->raise.find("$('AXMainWindow')") != std::string::npos);
+    CHECK(files->raise.find("'AXPosition'") != std::string::npos && files->raise.find("'AXSize'") != std::string::npos);
+    CHECK(files->raise.find("kCGWindowBounds") != std::string::npos);
+    CHECK(files->raise.find("pressClose(raised)") == std::string::npos);
     // L-4.2: the answer carries the request's nonce, and the helper stops within hermitd's 8 s wait
     // (a 4 s deadline from the request, at most 5 windows tried).
     CHECK(files->raise.find("nonce + ' ' + result") != std::string::npos);
