@@ -4,6 +4,12 @@
 
 User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
 
+### Build
+
+- `qemu-usbdk-backend.patch` has neutral wording in its one code comment. The QEMU built with it
+  is bit-identical to the 0.3.0 pin (two runner builds); only the patch's SHA-256 in
+  `packaging/qemu-manifest.json` and the GPL source bundle change.
+
 ### Fixes
 
 - Fullscreen restore near the screen's edges: a left edge at x 0 is pressed after a real pointer
@@ -14,12 +20,13 @@ User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
   the first press's hold; it follows the first at once.
 - A Mac window that changes in macOS by more than 20 points without a drag of Hermit's own is
   logged, with the left button as last sent to macOS (L-610 diagnostics).
-
-### Build
-
-- `qemu-usbdk-backend.patch` has neutral wording in its one code comment. The QEMU built with it
-  is bit-identical to the 0.3.0 pin (two runner builds); only the patch's SHA-256 in
-  `packaging/qemu-manifest.json` and the GPL source bundle change.
+- Keyboard: F13-F24 reach macOS as themselves (L-601). QEMU's USB keyboard mapped F13-F15 to
+  F17-F19 and dropped F16-F24 and Menu; the new `qemu-hid-fkeys.patch` corrects those 13 entries
+  of its key table, and QEMU is re-pinned. The Menu key is sent as the PC Application key.
+- Paths over MAX_PATH (260) work where the LongPathsEnabled policy is off (L-113): the WebDAV
+  share, share checks, storage move and the export file use `\\?\` paths (`wsm::core::long_path`);
+  `windows_to_guest` and `hmtpath` map `\\?\C:\...`. An export stages in a folder above a deep
+  target; import into a folder too deep for tar and QEMU is refused.
 
 ## 0.3.0 (unreleased)
 
