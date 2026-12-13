@@ -1072,6 +1072,16 @@ void WindowStreamer::watch_loop() {
                             // Avoid prewarming an app or cleaning up while its overlay is active.
                             while (running_.load() && (!setup_detection_known_.load() || setup_active_.load())) Sleep(500);
                             if (!running_.load()) return;
+                            // L-602: the Unicode Hex Input path only while it is macOS's current input
+                            // source (the user chooses it in macOS); read at every (re)connect.
+                            {
+                                std::string src;
+                                guest_exec("defaults read com.apple.HIToolbox AppleCurrentKeyboardLayoutInputSourceID 2>/dev/null",
+                                           &src, 15000);
+                                const bool hex = unicode_hex_source(src);
+                                { std::lock_guard<std::mutex> lk(held_mu_); keys_.unicode_hex = hex; }
+                                stream_log(root_) << "macOS input source: " << (hex ? "Unicode Hex Input (all layout characters)" : "not Unicode Hex Input (U.S. keys)") << "\n";
+                            }
                             // scp doesn't create folders, and cache cleanup inside macOS can remove it.
                             const std::string cache = guest_cache();
                             quick("mkdir -p ~/" + cache + "/icons ~/" + cache + "/inbox", nullptr, 15000);

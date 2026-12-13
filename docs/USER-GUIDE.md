@@ -82,7 +82,7 @@ hmt --install --version sequoia --name sequoia --accept-license
 
 ### macOS input source
 
-In macOS, use the **U.S.** input source (System Settings > Keyboard > Input Sources). Hermit sends keys as a U.S. keyboard would. With another input source, some keys type the wrong characters. Your Windows keyboard layout can stay as it is.
+In macOS, use the **U.S.** input source (the default) or **Unicode Hex Input** (System Settings > Keyboard > Input Sources). Hermit sends keys as a U.S. keyboard would. With another input source, some keys type the wrong characters. Your Windows keyboard layout can stay as it is. To type accented and other non-U.S. characters, see [Typing accented and other non-U.S. characters](#typing-accented-and-other-non-us-characters).
 
 ### Modifier keys
 
@@ -103,7 +103,17 @@ Choose a layout in Settings > Keyboard:
 
 ### AltGr
 
-On keyboards with AltGr (for example German or French), AltGr characters such as `@`, `{` or `€` work in Mac apps. Hermit sends the U.S. key that types the character. This works while Right Alt is set to Option (the default) and macOS uses the U.S. input source.
+On keyboards with AltGr (for example German or French), AltGr characters that a U.S. keyboard also has, such as `@`, `{` or `\`, work in Mac apps: Hermit sends the U.S. key that types the character. This works while Right Alt is set to Option (the default). Other AltGr characters, such as `€`, `µ` or `²`, need Unicode Hex Input in macOS (next section).
+
+### Typing accented and other non-U.S. characters
+
+With the U.S. input source, macOS types only what a U.S. keyboard has. To type every character of your Windows keyboard layout (for example German `ö`, `ß` and `€`, French `é` and `ç`, or accents made with dead keys such as `´` then `e`), switch macOS to the **Unicode Hex Input** source once:
+
+1. In macOS, open System Settings > Keyboard, and under Text Input > Input Sources click **Edit**.
+2. Click **+**, search for "Unicode", choose **Unicode Hex Input** and click **Add**.
+3. Remove **U.S.** from the list (select it and click **-**), or switch to Unicode Hex Input in the input menu in the menu bar.
+
+Hermit checks the input source each time it connects to macOS; restart macOS once (`hmt --shutdown`, then open a Mac app) so it picks up the change. With Unicode Hex Input, Hermit types each character of your Windows layout that a U.S. keyboard does not have as Option plus its four-digit hex code, which macOS turns into that character; other keys, shortcuts and the keypad work as before. macOS keeps the input source across restarts. To go back, add U.S. again and remove Unicode Hex Input.
 
 ### Function keys and the Menu key
 

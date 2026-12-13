@@ -229,7 +229,10 @@ inline wchar_t compose_dead(wchar_t d, wchar_t c) {
 
 // L-602: the guest's `defaults read com.apple.HIToolbox AppleCurrentKeyboardLayoutInputSourceID`
 // output names Unicode Hex Input.
-inline bool unicode_hex_source(std::string_view out) { (void)out; return false; }
+inline bool unicode_hex_source(std::string_view out) {
+    while (!out.empty() && (out.back() == '\n' || out.back() == '\r' || out.back() == ' ')) out.remove_suffix(1);
+    return out == "com.apple.keylayout.UnicodeHexInput";
+}
 
 // One QEMU key event; vk is the Windows key whose release ends it (the runtime's held-key check).
 struct QKey { std::string qcode; bool down; uint32_t vk = 0; };
@@ -252,18 +255,21 @@ public:
             if (!down) text_[vk] = false;
             return {};
         }
-        // L-602: macOS's input source is Unicode Hex Input (U.S. keys, plus Option + 4 hex digits
-        // for any character). A character the Windows layout types goes as text: AltGr
-        // characters (only while Right Alt sends Option), and the plain keys of the layout
-        // whose character is not their U.S. one, unless Ctrl, Windows or Left Alt is held for
-        // a shortcut. Dead keys wait for the next key and combine with it as Windows does.
+        // L-602: AltGr ASCII characters go as their U.S. key (only while Right Alt sends Option).
+        // With macOS's Unicode Hex Input source (unicode_hex: U.S. keys, plus Option + 4 hex
+        // digits for any character) also every other character the Windows layout types goes as
+        // text: non-ASCII AltGr characters, and the plain keys of the layout whose character is
+        // not their U.S. one, unless Ctrl, Windows or Left Alt is held for a shortcut. Dead keys
+        // then wait for the next key and combine with it as Windows does. With the U.S. source
+        // Option + hex would type Option characters, so the rest stays as before.
         const bool altgr = keyboard_target(map, 5) == MacKey::Option && held(VK_RMENU);
         bool shortcut_mod = false;
         for (uint32_t k : {VK_LCONTROL, VK_RCONTROL, VK_LWIN, VK_RWIN, VK_LMENU, VK_RMENU})
             if (held(k)) shortcut_mod = true;
         const bool layout_key = vk == VK_SPACE || (vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z') ||
                                 (vk >= VK_OEM_1 && vk <= VK_OEM_3) || (vk >= VK_OEM_4 && vk <= VK_OEM_8) || vk == VK_OEM_102;
-        const bool texty = down && vk < 256 && ch >= 0x20 && ch != 0x7f && (altgr || (!shortcut_mod && layout_key));
+        const bool texty = down && vk < 256 && ch >= 0x20 && ch != 0x7f &&
+                           (unicode_hex ? altgr || (!shortcut_mod && layout_key) : altgr && ch < 0x80 && !dead);
         if (down && dead_ && !texty && !modifier_vk(vk)) dead_ = 0;   // a key without text drops the dead key
         if (texty) {
             std::wstring text;
