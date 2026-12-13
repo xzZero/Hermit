@@ -146,7 +146,7 @@ int main() {
         note.str("");
         return hermit::resolve_guest_cwd(hermit::parse_args(a).opt, win, shares, note);
     };
-    const std::string hint = " is not shared with macOS; add it in Hermit Settings > Sharing; starting in ~\n";
+    const std::string hint = " is not shared with macOS; add it in Hermit Settings > Storage > Shared folders; starting in ~\n";
     CHECK(cwd({L"--cd", L"~", L"pwd"}, L"H:\\x") == "~");
     CHECK(cwd({L"--cd", L"/tmp/a b", L"pwd"}, L"H:\\x") == "/tmp/a b");
     CHECK(cwd({L"--cd", L"~/devserver", L"pwd"}, L"H:\\x") == "~/devserver" && note.str().empty());   // L-223

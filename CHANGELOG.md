@@ -15,6 +15,12 @@ User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
 - A Mac window that changes in macOS by more than 20 points without a drag of Hermit's own is
   logged, with the left button as last sent to macOS (L-610 diagnostics).
 
+### Build
+
+- `qemu-usbdk-backend.patch` has neutral wording in its one code comment. The QEMU built with it
+  is bit-identical to the 0.3.0 pin (two runner builds); only the patch's SHA-256 in
+  `packaging/qemu-manifest.json` and the GPL source bundle change.
+
 ## 0.3.0 (unreleased)
 
 First Hermit release: a fork of WSM 0.2.6 that runs macOS in QEMU with WHPX and shows Mac apps

@@ -18,7 +18,7 @@ case ${1-} in -u|-w|-m) mode=${1#-}; shift ;; -*) usage ;; esac
 [ $# -eq 1 ] || usage
 p=$1
 table=${HERMIT_SHARES:-/usr/local/hermit/shares}
-fail() { printf '%s: %s is not shared with macOS; add it in Hermit Settings > Sharing\n' "$me" "$p" >&2; exit 1; }
+fail() { printf '%s: %s is not shared with macOS; add it in Hermit Settings > Storage > Shared folders\n' "$me" "$p" >&2; exit 1; }
 # L-215: /Volumes/<name> is the share only while it is C2's link to it; a real macOS volume can
 # have the same name. The share itself is always /Users/wsm/Windows/<name>.
 mounts=/Users/wsm/Windows

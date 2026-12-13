@@ -47,7 +47,8 @@ Built by scripts/build-qemu-reims.ps1 from the pins in scripts/reims-pins.env; t
 qemu-system-x86_64.exe it makes is the one packaging/qemu-manifest.json pins (stripped_sha256)
 and packaging/build-release.ps1 accepts. Since 0.3.0 that pin is a runner pin
 ("provenance": "runner"): two bit-identical qemu-build.yml runs on GitHub's windows-2022 runner
-(49053726731, 49054384725) with every patch above,
+(49053726731, 49054384725) with every patch above; after a comment-only change to
+qemu-usbdk-backend.patch, two more runs (49061783750, 49061786783) built it bit-identical,
 stripped 138e2ecf6dde1e1775375200c5f41276b47657ed907feaa3f8a29fe035f2a1fd.
 
 reims-ctl (cargo install from reims-vgpu 3731afd): reims-ctl-windows-arm64-tcg.patch
