@@ -23,11 +23,30 @@ namespace wsm::runtime {
 inline constexpr const char* kPrivilegedUser = "_hermit";
 inline constexpr const char* kRuntimeUser = "wsm";
 
-// A command run as root, through sudo, with the macOS user's HOME so the "~/" paths hermitd
-// builds keep naming that user's files. HERMIT_USER names the user for the guest scripts' steps
-// that must run as that user (as_user in wsm-install.sh, wsm-trim.sh).
+// A command run as root, through sudo, in a clean environment: env -i with a fixed PATH, root's
+// own HOME and zsh -f, so no file of the macOS user is read (~/.zshenv, ZDOTDIR; review H-27.1).
+// HERMIT_USER and HERMIT_HOME name that user for the guest scripts' steps that act on its files:
+// those run as the user (as_user), never as root.
 inline std::string root_command(const std::string& command) {
-    return "sudo -n /usr/bin/env HOME=/Users/wsm HERMIT_USER=wsm /bin/zsh -c " + guest_shell_quote(command);
+    return "sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/root LANG=en_US.UTF-8 "
+           "HERMIT_USER=wsm HERMIT_HOME=/Users/wsm /bin/zsh -f -c " + guest_shell_quote(command);
+}
+
+// A root script sent on stdin and read whole before it runs ($0 = name), so root never runs a file
+// the macOS user can write, and the script's own commands never read the rest of it as input.
+// Arguments and variables go in front of the script text (set -- ...; export ...).
+inline std::string root_script_command(const std::string& shell, const std::string& name) {
+    return shell + " -c \"$(/bin/cat)\" " + name;
+}
+
+// The root part of removing an app Hermit installed: a plain /Applications/<...>.app path with no
+// "..", no control character, quoted (review I-27.4). nullopt for anything else.
+inline std::optional<std::string> app_remove_command(const std::string& bundle) {
+    if (bundle.rfind("/Applications/", 0) != 0 || bundle.size() <= 18 || bundle.find("..") != std::string::npos)
+        return std::nullopt;
+    for (unsigned char c : bundle)
+        if (c < 32 || c == 127) return std::nullopt;
+    return "pkill -f " + guest_shell_quote(bundle + "/Contents/MacOS/") + "; rm -rf " + guest_shell_quote(bundle);
 }
 
 // True when hermitd has checked this instance's privileged login (privileged_login_marker).

@@ -551,10 +551,7 @@ int main() {
                     bool zeroes = runtime.qmp("{\"execute\":\"query-block\"}", qb, 5000) &&
                                   (qb.find("\"detect_zeroes\": \"on\"") != std::string::npos ||
                                    qb.find("\"detect_zeroes\":\"on\"") != std::string::npos);
-                    const std::string cache = zeroes ? streamer.guest_cache() : std::string();
-                    if (zeroes && streamer.copy_to_guest(wsm_root + "\\src\\wsm-guest\\agent\\wsm-shrink.sh",
-                                                         cache + "/wsm-shrink.sh"))
-                        streamer.root_exec("zsh ~/" + cache + "/wsm-shrink.sh", nullptr, 40 * 60 * 1000);
+                    if (zeroes) streamer.root_script("wsm-shrink.sh", "", nullptr, 40 * 60 * 1000);   // on stdin (H-27.1)
                     if (wsm::runtime::maintenance_can_shutdown(activity, foreground_requests.load(),
                             streamer.desktop_ready(), streamer.window_count(), installer.busy() || provisioner.busy() || streamer.launching())) {
                         if (streamer.watching()) streamer.quick_root("shutdown -h now", nullptr, 5000);

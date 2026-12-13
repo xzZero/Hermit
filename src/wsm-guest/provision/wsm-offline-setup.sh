@@ -65,8 +65,9 @@ log "account ready"
 
 # 1b. Hermit's privileged login (0.3.2, guest_privileged.hpp): the hidden account _hermit, SSH with
 # Hermit's key only, passwordless sudo for it alone. hermitd sends every root command over it, so
-# the user's passwordless sudo above can be turned off later ([user] passwordlessSudo). Its
-# password is random and kept nowhere (payload hermit-password); only the key logs in.
+# the user's passwordless sudo above can be turned off later ([user] passwordlessSudo). It has no
+# usable password ("*", review M-27.2); only the key logs in. hermitd adds sshd's key-only block
+# at the next start (hermit-privileged.sh, checked with sshd -t there).
 HU=_hermit
 HH=/private/var/hermit
 if ! dscl -f "$DS" localonly -read "/Local/Target/Users/$HU" >/dev/null 2>&1; then
@@ -84,13 +85,13 @@ if ! dscl -f "$DS" localonly -read "/Local/Target/Users/$HU" >/dev/null 2>&1; th
     dscl -f "$DS" localonly -create "/Local/Target/Users/$HU" PrimaryGroupID 20
     dscl -f "$DS" localonly -create "/Local/Target/Users/$HU" NFSHomeDirectory "$HH"
     dscl -f "$DS" localonly -create "/Local/Target/Users/$HU" IsHidden 1
-    dscl -f "$DS" localonly -passwd "/Local/Target/Users/$HU" "$(cat "$P/hermit-password")"
+    dscl -f "$DS" localonly -create "/Local/Target/Users/$HU" Password '*'
     dscl -f "$DS" localonly -append "/Local/Target/Groups/com.apple.access_ssh" GroupMembership "$HU" 2>/dev/null || true
 else
     HUID=$(dscl -f "$DS" localonly -read "/Local/Target/Users/$HU" UniqueID 2>/dev/null | awk '{print $2}' || true)
 fi
 mkdir -p "$D$HH/.ssh"
-printf 'no-agent-forwarding,no-port-forwarding,no-X11-forwarding %s\n' "$(cat "$P/authorized_keys")" > "$D$HH/.ssh/authorized_keys"
+printf 'restrict,pty %s\n' "$(cat "$P/authorized_keys")" > "$D$HH/.ssh/authorized_keys"
 chmod 755 "$D$HH"; chmod 700 "$D$HH/.ssh"; chmod 600 "$D$HH/.ssh/authorized_keys"
 if [ -n "$HUID" ]; then chown -R "$HUID:20" "$D$HH"; else log "$HU: user ID unknown, home left to root"; fi
 echo "$HU ALL=(ALL) NOPASSWD: ALL" > "$D/private/etc/sudoers.d/hermit"

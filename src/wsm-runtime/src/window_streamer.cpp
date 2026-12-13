@@ -278,21 +278,37 @@ std::string WindowStreamer::ssh_base(const std::string& login) const {
 
 int WindowStreamer::guest_exec(const std::string& command, std::string* out, uint32_t timeout_ms,
                                const std::function<void(const std::string&)>& on_line) const {
-    return exec_over("wsm@127.0.0.1", command, out, timeout_ms, on_line);
+    return exec_over("wsm@127.0.0.1", command, out, timeout_ms, on_line, {});
 }
 
 int WindowStreamer::root_exec(const std::string& command, std::string* out, uint32_t timeout_ms,
-                              const std::function<void(const std::string&)>& on_line) const {
-    return exec_over(root_login(root_), root_command(command), out, timeout_ms, on_line);
+                              const std::function<void(const std::string&)>& on_line, const std::string& stdin_text) const {
+    return exec_over(root_login(root_), root_command(command), out, timeout_ms, on_line, stdin_text);
+}
+
+int WindowStreamer::root_script(const std::string& name, const std::string& prelude, std::string* out, uint32_t timeout_ms,
+                                const std::function<void(const std::string&)>& on_line) const {
+    std::ifstream in(std::filesystem::path(root_) / "src" / "wsm-guest" / "agent" / name, std::ios::binary);
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::erase(text, '\r');
+    if (text.empty()) return -1;
+    const bool zsh = text.rfind("#!/bin/zsh", 0) == 0;
+    return root_exec(root_script_command(zsh ? "/bin/zsh -f" : "/bin/sh", name), out, timeout_ms, on_line, prelude + text);
 }
 
 int WindowStreamer::exec_over(const std::string& login, const std::string& remote, std::string* out, uint32_t timeout_ms,
-                              const std::function<void(const std::string&)>& on_line) const {
+                              const std::function<void(const std::string&)>& on_line, const std::string& stdin_text) const {
     last_activity_ms_.store(now_ms());
     struct Touch { std::atomic<int64_t>& t; ~Touch() { t.store(now_ms()); } } touch{last_activity_ms_};
     Proc p;
     if (!spawn(ssh_base(login) + quote_arg(remote), p)) return -1;
+    // The remote side reads all of it (cat) before it writes anything, so this cannot block on output.
+    DWORD written = 0;
+    const bool sent = stdin_text.empty() ||
+                      (WriteFile(p.in_w, stdin_text.data(), static_cast<DWORD>(stdin_text.size()), &written, nullptr) &&
+                       written == stdin_text.size());
     CloseHandle(p.in_w); p.in_w = nullptr;
+    if (!sent) { TerminateProcess(p.process, 255); close_proc(p); return -1; }
     // Security review DI1: on_line gets lines cut at kMaxGuestLine; out keeps at most
     // kMaxGuestOutput bytes, and a command that prints more is stopped.
     GuestLines lines(on_line);
@@ -389,8 +405,8 @@ int WindowStreamer::quick_on(Shell& sh, bool as_root, const std::string& command
             if (sh_proc_) { CloseHandle(static_cast<HANDLE>(sh_in_)); CloseHandle(static_cast<HANDLE>(sh_out_)); CloseHandle(static_cast<HANDLE>(sh_proc_)); }
             sh_proc_ = sh_in_ = sh_out_ = nullptr;
             Proc p;
-            const std::string shell = "exec /bin/zsh -s";
-            if (!spawn(as_root ? ssh_base(root_login(root_)) + quote_arg(root_command(shell)) : ssh_base() + quote_arg(shell), p)) return -1;
+            if (!spawn(as_root ? ssh_base(root_login(root_)) + quote_arg(root_command("exec /bin/zsh -f -s"))
+                               : ssh_base() + quote_arg("exec /bin/zsh -s"), p)) return -1;
             sh_proc_ = p.process; sh_in_ = p.in_w; sh_out_ = p.out_r;
         }
         std::string line = command + " 2>&1; echo \"__WSM_RC__ $?\"\n";
@@ -579,7 +595,9 @@ bool deploy_guest_setup(const std::string& root, bool share_on) {
     namespace fs = std::filesystem;
     const auto files = wsm::runtime::load_guest_setup_files(fs::path(root) / "src" / "wsm-guest" / "agent");
     const std::string token = wsm::runtime::load_or_create_interop_token(root);
-    const auto g = wsm::runtime::guest_root_ssh_for_root(root);   // root, the runtime user's HOME (0.3.2)
+    // 0.3.3 (review H-27.1): the system part as root, then the user's own files as the user.
+    const auto g = wsm::runtime::guest_root_ssh_for_root(root);
+    const auto user = wsm::runtime::guest_ssh_for_root(root);
     if (!files || token.empty() || g.ssh_exe.empty() || g.key.empty()) {
         stream_log(root) << "Guest setup skipped: helpers, interop token or ssh missing\n";
         return false;
@@ -588,13 +606,15 @@ bool deploy_guest_setup(const std::string& root, bool share_on) {
     std::vector<wsm::runtime::Share> shares;
     if (share_on && cfg.automount_enabled) shares = wsm::runtime::effective_shares(wsm::runtime::load_shares(root));
     try {
-        const int rc = wsm::runtime::run_guest_setup(g, wsm::runtime::guest_setup_stdin(
+        const std::string in = wsm::runtime::guest_setup_stdin(
             *files, shares, cfg.interop_append_windows_path, token, wsm::product::kApiPort, wsm::kWsmVersion,
             wsm::runtime::effective_proxy(cfg.proxy_mode, cfg.proxy_server, cfg.proxy_bypass, wsm::runtime::read_host_proxy),
-            cfg.interop_enabled && cfg.interop_git_credentials));
+            cfg.interop_enabled && cfg.interop_git_credentials);
+        const int rc = wsm::runtime::run_guest_setup(g, "HERMIT_SETUP_PART=root\n" + in);
+        const int urc = rc == 0 ? wsm::runtime::run_guest_setup(user, "HERMIT_SETUP_PART=user\n" + in) : -1;
         // hermitd's stderr reaches no one: the result goes to the log.
-        stream_log(root) << "Guest setup (helpers, share links, interop token) exited with " << rc << "\n";
-        return rc == 0;
+        stream_log(root) << "Guest setup (helpers, share links, interop token) exited with " << rc << ", user part " << urc << "\n";
+        return rc == 0 && urc == 0;
     } catch (const std::invalid_argument& e) {
         stream_log(root) << "Guest setup not sent: " << e.what() << "\n";
         return false;
@@ -1027,9 +1047,9 @@ void WindowStreamer::watch_loop() {
                             quick("mkdir -p ~/" + cache + "/icons ~/" + cache + "/inbox", nullptr, 15000);
                             // 0.3.2: every root command below goes over Hermit's own login.
                             const bool privileged = ensure_privileged_login();
-                            if (copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-trim.sh", cache + "/wsm-trim.sh")) {
+                            {
                                 std::string out;
-                                int trc = root_exec("zsh ~/" + cache + "/wsm-trim.sh", &out, 120000);
+                                int trc = root_script("wsm-trim.sh", "", &out, 120000);   // on stdin (H-27.1)
                                 prewarm_apps();
                                 mount_share();
                                 // [user] passwordlessSudo, set at each start (also after a repair, which
@@ -1041,10 +1061,8 @@ void WindowStreamer::watch_loop() {
                                 // Signed in: a storage move's new location works (its old copy
                                 // may now be deleted), and a grown disk's space is taken.
                                 mark_move_proven(root_);
-                                run_pending_guest_grow(active_vm(root_).vm_dir(), [this, cache](std::string* grow_out) {
-                                    if (!copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-grow-disk.sh", cache + "/wsm-grow-disk.sh"))
-                                        return -1;
-                                    return root_exec("sh ~/" + cache + "/wsm-grow-disk.sh", grow_out, 180000);
+                                run_pending_guest_grow(active_vm(root_).vm_dir(), [this](std::string* grow_out) {
+                                    return root_script("wsm-grow-disk.sh", "", grow_out, 180000);
                                 });
                                 // After the first app launch has had the disk to itself, one
                                 // after another, each on a quiet guest (P5 W3, L-20): the 17 GB
@@ -1168,9 +1186,8 @@ void WindowStreamer::post_setup_cleanup() {
     // Confirmed working: we got here because macOS booted, logged in, answers over SSH and its
     // window watcher runs. Inside macOS: the installer's own 17 GB copy ("Previous Content").
     std::string out;
-    const std::string cache = guest_cache();
-    if (!copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-shrink.sh", cache + "/wsm-shrink.sh") ||
-        root_exec("taskpolicy -b zsh ~/" + cache + "/wsm-shrink.sh --leftovers-only", &out, 15 * 60 * 1000) != 0)
+    // Background priority for the whole script (it runs as root, sent on stdin: H-27.1).
+    if (root_script("wsm-shrink.sh", "taskpolicy -b -p $$ >/dev/null 2>&1\nset -- --leftovers-only\n", &out, 15 * 60 * 1000) != 0)
         return;  // try again next start
     // On Windows: the downloaded installer / recovery images. Only finished ones: a .part is a
     // download in progress (deleting it killed one), and nothing while a download holds the lock.

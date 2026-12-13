@@ -259,18 +259,15 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
     const std::string cache = streamer_.guest_cache();
     const std::string inbox = cache + "/inbox";
     streamer_.guest_exec("mkdir -p ~/" + inbox + " ~/" + cache + "/icons", nullptr, 20000);
-    if (!streamer_.copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-install.sh", cache + "/wsm-install.sh")) {
-        fail("The installer couldn't be copied into the macOS runtime."); return;
-    }
-    std::string install_cmd;
+    // 0.3.3 (review H-27.1): wsm-install.sh runs as root, sent on stdin (never from the user's
+    // folders); its arguments go first ("set --"). Paths are absolute: root's HOME is its own.
+    const std::string home = "/Users/wsm/" + cache;
+    std::string install_cmd, remove_after;
     if (builtin) {
         // Ships with macOS: nothing to copy, the script only reports it (path vetted in start_builtin).
         set(45, "Adding " + guest_app_name(path));
-        const std::string command = "zsh ~/" + cache + "/wsm-install.sh --builtin " +
-                                    guest_shell_quote(path) + " ~/" + cache + "/icons";
-        // SSH is launched through the Windows ANSI API; encode UTF-8 commands so Unicode app
-        // names arrive unchanged and shell metacharacters remain inside the quoted argument.
-        install_cmd = "printf %s " + guest_command_base64(command) + " | base64 -D | zsh";
+        // On stdin, so Unicode app names arrive unchanged (ssh is started through the ANSI API).
+        install_cmd = "set -- --builtin " + guest_shell_quote(path) + " " + guest_shell_quote(home + "/icons") + "\n";
     } else {
     // 2. Copy in. A folder (.app on Windows) is packed first; it can't be copied as one file.
     const std::string display_name = utf8_filename(path);
@@ -312,17 +309,17 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
     // 3. Install inside macOS.
     set(45, "Installing");
     // P4 X1: the Xcode licence consent travels as environment (wsm-install.sh's xcode_first_launch).
-    const std::string consent = std::string(xcode_license ? "WSM_XCODE_LICENSE=accept " : "") +
-                                (xcode_license && ios_platform ? "WSM_XCODE_IOS=1 " : "");
-    install_cmd = consent + "zsh ~/" + cache + "/wsm-install.sh ~/" + inbox + "/" + remote_name + " ~/" + cache + "/icons; "
-                  "rc=$?; rm -f ~/" + inbox + "/" + remote_name + "; exit $rc";
+    install_cmd = std::string(xcode_license ? "export WSM_XCODE_LICENSE=accept\n" : "") +
+                  (xcode_license && ios_platform ? "export WSM_XCODE_IOS=1\n" : "") +
+                  "set -- " + guest_shell_quote(home + "/inbox/" + remote_name) + " " + guest_shell_quote(home + "/icons") + "\n";
+    remove_after = "rm -f ~/" + inbox + "/" + guest_shell_quote(remote_name);   // as the user, its own file
     }
     struct Found { std::string id, name, ver, app, png; };
     std::vector<Found> found;
     std::string last_error;
     // 0.3.2: as root, over Hermit's privileged login; the script runs its user steps as the macOS user.
-    int rc = streamer_.root_exec(
-        install_cmd,
+    int rc = streamer_.root_script(
+        "wsm-install.sh", install_cmd,
         nullptr, kAppInstallTimeoutMs,   // Xcode: unpacking a .xip, ditto and its first-launch setup
         [&](const std::string& line) {
             if (line.rfind("STAGE ", 0) == 0) set(60, line.substr(6));
@@ -332,6 +329,7 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
                 if (f.size() >= 5 && !f[0].empty()) found.push_back({f[0], f[1], f[2], f[3], f[4]});
             }
         });
+    if (!remove_after.empty()) streamer_.guest_exec(remove_after, nullptr, 20000);
     if (rc != 0 || found.empty()) {
         const std::string why = install_failure_reason(rc, last_error);
         fail(std::string(builtin ? "Couldn't add " : "Couldn't install ") +

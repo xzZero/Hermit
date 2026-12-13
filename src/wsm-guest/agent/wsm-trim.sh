@@ -1,7 +1,8 @@
 #!/bin/zsh
 # Runtime profile: gives the machine to the user's apps, not to macOS.
-# Runs inside the runtime as root (hermitd's privileged login, 0.3.2; HERMIT_USER names the
-# runtime user, whose own preferences are written as that user). Idempotent and versioned:
+# Runs inside the runtime as root (hermitd's privileged login, sent on stdin; HERMIT_USER and
+# HERMIT_HOME name the runtime user, whose own files and preferences are changed as that user,
+# never by root: review H-27.1). Idempotent and versioned:
 # services are disabled persistently (launchd override database on the Data volume) and stopped
 # now. Nothing on the sealed system volume is touched.
 #
@@ -195,7 +196,7 @@ defaults write NSGlobalDomain NSUserKeyEquivalents -dict-add "Enter Full Screen"
 # desktop by themselves. Apps open when the user opens them.
 defaults write com.apple.loginwindow TALLogoutSavesState -bool false
 defaults write com.apple.loginwindow LoginwindowLaunchesRelaunchApps -bool false
-find ~/Library/Preferences/ByHost -name "com.apple.loginwindow.*.plist" -delete 2>/dev/null
+as_user find "${HERMIT_HOME:-$HOME}/Library/Preferences/ByHost" -name "com.apple.loginwindow.*.plist" -delete 2>/dev/null
 pkill -x Tips 2>/dev/null
 killall Dock Finder NotificationCenter WindowManager tipsd chronod Spotlight corespotlightd spotlightknowledged duetexpertd siriinferenced SoftwareUpdateNotificationManager photoanalysisd mediaanalysisd knowledge-agent suggestd triald SafariBookmarksSyncAgent 2>/dev/null
 

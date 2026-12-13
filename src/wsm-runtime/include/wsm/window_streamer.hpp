@@ -182,7 +182,11 @@ public:
     // runtime user's sudo (an older runtime, until its next start makes the login). The command
     // runs with the runtime user's HOME (root_command, guest_privileged.hpp).
     int root_exec(const std::string& command, std::string* out = nullptr, uint32_t timeout_ms = 60000,
-                  const std::function<void(const std::string&)>& on_line = {}) const;
+                  const std::function<void(const std::string&)>& on_line = {}, const std::string& stdin_text = {}) const;
+    // A guest agent script (src\wsm-guest\agent\<name>) as root, sent on stdin (never a file the
+    // runtime user can write; review H-27.1). prelude goes first: "set -- args", exports.
+    int root_script(const std::string& name, const std::string& prelude, std::string* out = nullptr,
+                    uint32_t timeout_ms = 60000, const std::function<void(const std::string&)>& on_line = {}) const;
     int quick_root(const std::string& command, std::string* out = nullptr, uint32_t timeout_ms = 15000,
                    bool counts_as_activity = true);
     // 0.3.2: makes Hermit's privileged login if the runtime lacks it (over the runtime user's
@@ -324,7 +328,7 @@ public:
 private:
     std::string ssh_base(const std::string& login = "wsm@127.0.0.1") const;
     int exec_over(const std::string& login, const std::string& remote, std::string* out, uint32_t timeout_ms,
-                  const std::function<void(const std::string&)>& on_line) const;
+                  const std::function<void(const std::string&)>& on_line, const std::string& stdin_text) const;
     struct Shell {   // a persistent ssh + zsh -s
         std::mutex mu;
         void* proc = nullptr;

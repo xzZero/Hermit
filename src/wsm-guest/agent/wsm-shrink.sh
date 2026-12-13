@@ -1,6 +1,6 @@
 #!/bin/zsh
-# Makes the runtime's disk image small. Runs inside macOS as root (hermitd's privileged login, 0.3.2;
-# HOME is the runtime user's).
+# Makes the runtime's disk image small. Runs inside macOS as root (hermitd's privileged login, sent
+# on stdin; HERMIT_USER and HERMIT_HOME name the runtime user).
 # 1. Deletes what a hidden runtime never needs: installer leftovers, downloaded AI/Siri models,
 #    aerial wallpapers, caches, old logs, swap/sleep images.
 # 2. Fills the free space with zeros and deletes that file again. QEMU runs the disk with
@@ -25,7 +25,9 @@ sudo rm -rf "/Library/Application Support/com.apple.idleassetsd/Customer/"* 2>/d
 # Logs. Caches stay: they're small, and deleting them made macOS rebuild its font and system
 # caches at the next boot (minutes of full CPU, app launches 10 s instead of 2).
 sudo log erase --all >/dev/null 2>&1
-sudo rm -rf /private/var/log/*.gz /private/var/log/asl/*.asl /Library/Logs/DiagnosticReports/* ~/Library/Logs/* 2>/dev/null
+sudo rm -rf /private/var/log/*.gz /private/var/log/asl/*.asl /Library/Logs/DiagnosticReports/* 2>/dev/null
+# The user's own logs as the user: root never deletes through the user's links (review H-27.1).
+sudo -n -u "${HERMIT_USER:-wsm}" /bin/sh -c 'rm -rf "$1"/Library/Logs/*' sh "${HERMIT_HOME:-$HOME}" 2>/dev/null
 sudo mdutil -a -i off >/dev/null 2>&1; sudo mdutil -a -E >/dev/null 2>&1
 sudo rm -f /private/var/vm/sleepimage 2>/dev/null
 # Local snapshots hold deleted data alive.
@@ -39,9 +41,11 @@ say "freed $(( (before - after) / 1024 )) MB"
 [[ "$1" == --leftovers-only ]] && { say "done; data volume uses $(df -h /System/Volumes/Data | awk 'NR==2 {print $3}')"; exit 0; }
 
 say "zeroing free space"
-Z=/private/var/tmp/wsm-zero
-sudo dd if=/dev/zero of=$Z bs=16m 2>/dev/null   # stops when the disk is full
+# A new root-owned file (mktemp): a fixed name in the world-writable /private/var/tmp could be a
+# link the user put there, and dd would follow it.
+Z=$(mktemp /private/var/tmp/wsm-zero.XXXXXXXX) || exit 1
+sudo dd if=/dev/zero of="$Z" bs=16m 2>/dev/null   # stops when the disk is full
 sync
-sudo rm -f $Z
+sudo rm -f "$Z"
 sync
 say "done; data volume uses $(df -h /System/Volumes/Data | awk 'NR==2 {print $3}')"

@@ -180,7 +180,7 @@ bool change_runtime_password_with_runner(const std::string& root, const std::str
         "  exit 15\nfi\n"
         // Keep the login keychain unlockable with the new password (no prompt for the old one).
         "if [ \"$old_ok\" = 1 ]; then /usr/bin/sudo -n -u wsm -H /usr/bin/security set-keychain-password -o \"$old\" -p \"$new\" "
-        "\"$HOME/Library/Keychains/login.keychain-db\" >/dev/null 2>&1 || true; fi\n"
+        "/Users/wsm/Library/Keychains/login.keychain-db >/dev/null 2>&1 || true; fi\n"
         "exit 0\n";
     const int rc = runner(root, script);
     if (rc != 0) {

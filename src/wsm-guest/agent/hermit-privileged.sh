@@ -10,13 +10,15 @@
 #                     first-boot setup does), "off" removes it, empty leaves it as it is. "off"
 #                     runs only over _hermit's own login (SUDO_USER=_hermit), so Hermit never
 #                     takes away its only way in.
-# Every sudoers file is checked with visudo before one rename puts it in place.
-# Host tests only: HERMIT_TEST_ROOT prefixes every absolute path; HERMIT_DSCL and HERMIT_VISUDO
-# replace dscl and visudo.
+# Every sudoers file is checked with visudo before one rename puts it in place. Each run also keeps
+# sshd's "Match User _hermit" block (key only), checked with sshd -t (review M-27.2).
+# Host tests only: HERMIT_TEST_ROOT prefixes every absolute path; HERMIT_DSCL, HERMIT_VISUDO and
+# HERMIT_SSHD replace dscl, visudo and sshd.
 set -u
 root=${HERMIT_TEST_ROOT-}
 dscl=${HERMIT_DSCL-/usr/bin/dscl}
 visudo=${HERMIT_VISUDO-/usr/sbin/visudo}
+sshd=${HERMIT_SSHD-/usr/sbin/sshd}
 priv=_hermit
 home=/private/var/hermit
 user=wsm
@@ -53,10 +55,9 @@ if [ -n "${HERMIT_PRIV_KEY-}" ]; then
         "$dscl" . -create "/Users/$priv" PrimaryGroupID 20 || exit 3
         "$dscl" . -create "/Users/$priv" NFSHomeDirectory "$home" || exit 3
         "$dscl" . -create "/Users/$priv" IsHidden 1 || exit 3
-        # A random password nobody keeps: a normal, enabled account, but only the key logs in.
-        pw=$(LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 40)
-        [ "${#pw}" -eq 40 ] || { echo "hermit-privileged: no random password" >&2; exit 3; }
-        "$dscl" . -passwd "/Users/$priv" "$pw" || exit 3
+        # No usable password (review M-27.2): nothing to see in an argv, nothing for su or sshd
+        # to take. Only the key logs in.
+        "$dscl" . -create "/Users/$priv" Password '*' || exit 3
         echo "hermit-privileged: made $priv ($uid)"
     fi
     # Remote Login limited to a group (as the first-boot setup does for wsm): _hermit joins it.
@@ -66,11 +67,27 @@ if [ -n "${HERMIT_PRIV_KEY-}" ]; then
     fi
     mkdir -p "$root$home/.ssh" && chmod 755 "$root$home" && chmod 700 "$root$home/.ssh" || exit 3
     keys=$root$home/.ssh/authorized_keys
-    printf 'no-agent-forwarding,no-port-forwarding,no-X11-forwarding %s\n' "$HERMIT_PRIV_KEY" > "$keys.hermit-new" &&
+    # restrict: no forwarding, no ~/.ssh/rc, nothing a later OpenSSH adds; pty again for hmt -u root.
+    printf 'restrict,pty %s\n' "$HERMIT_PRIV_KEY" > "$keys.hermit-new" &&
         chmod 600 "$keys.hermit-new" && mv -f "$keys.hermit-new" "$keys" || exit 3
     # sshd wants the account to own its home and keys.
     if [ -z "$root" ]; then chown -R "$priv:staff" "$home" || exit 3; fi
     put_sudoers hermit "$priv ALL=(ALL) NOPASSWD: ALL" || exit 4
+fi
+
+# sshd: _hermit logs in with its key only, also if it ever gets a password (review M-27.2). Only
+# where sshd_config includes sshd_config.d; kept only if sshd -t accepts the whole set. A failure
+# here only warns: without a password the key is the only way in anyway.
+sshd_conf=$root/etc/ssh/sshd_config.d/100-hermit.conf
+if grep -q '^Include /etc/ssh/sshd_config.d/\*' "$root/etc/ssh/sshd_config" 2>/dev/null; then
+    printf 'Match User %s\n\tPasswordAuthentication no\n\tKbdInteractiveAuthentication no\n\tAuthenticationMethods publickey\n' "$priv" > "$sshd_conf.hermit-new" &&
+        chmod 644 "$sshd_conf.hermit-new" && mv -f "$sshd_conf.hermit-new" "$sshd_conf"
+    if ! "$sshd" -t >/dev/null 2>&1; then
+        rm -f "$sshd_conf" "$sshd_conf.hermit-new"
+        echo "hermit-privileged: warning: sshd refused the key-only block for $priv; left out" >&2
+    fi
+else
+    echo "hermit-privileged: warning: sshd_config has no Include of sshd_config.d; key-only block for $priv not set" >&2
 fi
 
 case ${HERMIT_WSM_SUDO-} in

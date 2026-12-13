@@ -1,6 +1,8 @@
 #!/bin/zsh
-# Runs inside the macOS runtime as root (hermitd's privileged login, 0.3.2; HOME and HERMIT_USER
-# name the runtime user, whose own steps run through as_user). Installs whatever Mac
+# Runs inside the macOS runtime as root (hermitd's privileged login, sent on stdin; HERMIT_USER and
+# HERMIT_HOME name the runtime user). Everything that writes into that user's folders (its icons,
+# its downloaded file, its Launch Services) runs as that user (as_user): root never follows the
+# user's links (review H-27.1). Installs whatever Mac
 # software is in <file>: .dmg (any layout, license prompts accepted), .pkg/.mpkg, .zip, .tar(.gz),
 # or an .app bundle. Installing inside macOS keeps code signatures, symlinks and xattrs intact.
 #
@@ -10,7 +12,7 @@
 #   APP <bundle id>\t<name>\t<version>\t<app path>\t<icon png>
 # Progress/errors go to stderr as "STAGE <text>" / "ERROR <text>".
 setopt NULL_GLOB
-f="$1"; icons="${2:-$HOME/Library/Caches/Hermit/icons}"
+f="$1"; icons="${2:-${HERMIT_HOME:-$HOME}/Library/Caches/Hermit/icons}"
 work=$(mktemp -d /tmp/wsm-install.XXXXXX)
 marker="$work/.marker"; touch "$marker"; sleep 1
 mounts=()
@@ -166,7 +168,7 @@ handle_file() {
             stage "Unpacking ${x:t:r} (this can take a while)"
             local out="$work/xip${RANDOM}"; mkdir -p "$out"
             ( cd "$out" && xip --expand "$x" >&2 ) || fail "the archive couldn't be unpacked"
-            rm -f "$x"
+            as_user rm -f "$x"
             for a in "$out"/*.app; do intel_runnable "$a" || exit 1; done
             handle_dir "$out" ;;
         *.tar|*.tar.gz|*.tgz|*.tar.bz2|*.tar.xz)
@@ -180,7 +182,7 @@ handle_file() {
 
 if [[ "$f" == --builtin ]]; then
     # An app that ships with macOS (Safari, TextEdit, …): nothing to copy, just report it.
-    a="$2"; icons="${3:-$HOME/Library/Caches/Hermit/icons}"; as_user mkdir -p "$icons"
+    a="$2"; icons="${3:-${HERMIT_HOME:-$HOME}/Library/Caches/Hermit/icons}"; as_user mkdir -p "$icons"
     [[ "$a" == /Applications/*.app || "$a" == /System/Applications/*.app || "$a" == /System/Applications/Utilities/*.app || "$a" == /System/Library/CoreServices/Finder.app ]] \
         || fail "that isn't a built-in Mac app"
     [[ -d "$a" ]] || fail "${a:t:r} isn't part of this macOS"
@@ -214,7 +216,7 @@ for a in ${runnable}; do
     iconfile=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$plist" 2>/dev/null)
     [[ -n "$iconfile" && "$iconfile" != *.icns ]] && iconfile="$iconfile.icns"
     [[ -n "$iconfile" && -f "$a/Contents/Resources/$iconfile" ]] && \
-        /usr/bin/sips -s format png "$a/Contents/Resources/$iconfile" --out "$png" >/dev/null 2>&1 || true
+        as_user /usr/bin/sips -s format png "$a/Contents/Resources/$iconfile" --out "$png" >/dev/null 2>&1 || true
     # Fall back to Finder's icon for apps using asset catalogs.
     if [[ ! -s "$png" ]]; then
     as_user osascript -l JavaScript - "$a" "$png" >/dev/null 2>&1 <<'JXA' &

@@ -2093,13 +2093,9 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             wsm::runtime::remove_app_shortcuts(gone.name, gone.id);
             // Remove the app from the runtime too (only bundles WSM installed in /Applications).
             // Apps that ship with macOS (Safari, …) are only taken off the library.
-            if (gone.id.rfind("com.apple.", 0) != 0 &&
-                gone.bundle_path.rfind("/Applications/", 0) == 0 && gone.bundle_path.find("..") == std::string::npos &&
-                gone.bundle_path.size() > 18 && gone.bundle_path.find('\'') == std::string::npos) {
-                std::string b = gone.bundle_path;
-                std::thread([&ctx, b] {
-                    ctx.streamer.quick_root("pkill -f '" + b + "/Contents/MacOS/'; rm -rf '" + b + "'", nullptr, 60000);
-                }).detach();
+            // Root: a plain /Applications path only, no control character, quoted (app_remove_command).
+            if (const auto rm = wsm::runtime::app_remove_command(gone.bundle_path); rm && gone.id.rfind("com.apple.", 0) != 0) {
+                std::thread([&ctx, cmd = *rm] { ctx.streamer.quick_root(cmd, nullptr, 60000); }).detach();
             }
             std::error_code rec;
             if (const auto ico = wsm::runtime::app_icon_file(ctx.root, gone.id, ".ico"); !ico.empty()) std::filesystem::remove(ico, rec);

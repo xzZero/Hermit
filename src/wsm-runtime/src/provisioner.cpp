@@ -1132,13 +1132,6 @@ bool Provisioner::make_payload(const std::string& dir, std::string& err) {
     fs::create_directories(dir, ec);
     std::ofstream(dir + "\\authorized_keys", std::ios::binary) << read_all(key + ".pub");
     std::ofstream(dir + "\\password", std::ios::binary) << pw;
-    {   // 0.3.2: Hermit's privileged login (_hermit) gets a random password nobody keeps; it logs in with the key only.
-        static const char cs[] = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
-        std::random_device rd;   // MSVC: rand_s, a CSPRNG
-        std::string hpw;
-        for (int i = 0; i < 32; ++i) hpw.push_back(cs[rd() % (sizeof(cs) - 1)]);
-        std::ofstream(dir + "\\hermit-password", std::ios::binary) << hpw;
-    }
     std::string kc = kcpassword(pw);
     std::ofstream(dir + "\\kcpassword", std::ios::binary).write(kc.data(), static_cast<std::streamsize>(kc.size()));
     // L-320: made now for an account that may already exist (an import's repair): the Recovery
