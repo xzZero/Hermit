@@ -17,7 +17,7 @@ if (-not $Script) { $Script = Join-Path $repo 'packaging\release-local.ps1' }
 # Both: text that must appear in the yml step and in the local step (pinned inputs, script names,
 # arguments, the asset list, the version rule). Why: how the local step differs.
 $map = @(
-    @{ Name = 'Check out source'; Sha = '0c1d5ca1976efcde'; Both = @()
+    @{ Name = 'Check out source'; Sha = '174c502be386f008'; Both = @()
        Why = 'git archive of -Commit into the output folder, not actions/checkout' }
     @{ Name = 'Resolve version'; Sha = '790bc32c38df7916'
        Both = @("'project\(Hermit VERSION ([0-9.]+)'", "-notmatch '^[0-9A-Za-z][0-9A-Za-z._-]*$'", '$v -ne $cmake -and -not $v.StartsWith("$cmake-")')
