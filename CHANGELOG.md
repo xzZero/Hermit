@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.1 (unreleased)
+
+User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
+
+### Features
+
+- Update checks: at start and then once a day (or from Settings), Hermit reads the release list of
+  github.com/xzZero/Hermit, pre-releases included by default, and offers a newer version with a
+  tray notice and a banner (View notes, Install, Skip this version). Settings can turn the daily
+  check and pre-releases off. No other data is sent; offline the check is silent.
+
+### Security
+
+- Updates install only on the user's click: the installer is downloaded from the release, checked
+  against the release's `SHA256SUMS-<version>.txt` (a mismatch deletes it unrun) and runs
+  interactively. Silent automatic installs and the winget path are removed.
+
 ## 0.3.0 (unreleased)
 
 First Hermit release: a fork of WSM 0.2.6 that runs macOS in QEMU with WHPX and shows Mac apps
