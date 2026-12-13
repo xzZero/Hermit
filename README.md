@@ -12,6 +12,13 @@ Hermit runs macOS in a virtual machine on your Windows PC and shows each Mac app
   <img src="assets/screenshots/hermit-manager.png" alt="The Hermit window on Windows, listing Mac apps such as Safari, App Store and Xcode" width="760">
 </p>
 
+<p align="center">
+  <img src="assets/screenshots/hermit-terminal.png" alt="The macOS Terminal app in its own window on Windows" width="560">
+  <img src="assets/screenshots/hermit-calculator.png" alt="The macOS Calculator app in its own window on Windows" width="150">
+</p>
+
+The Hermit window (top) lists your Mac apps. Each Mac app, such as Terminal or Calculator, opens in its own window on the Windows desktop.
+
 ## Features
 
 - **Mac apps as Windows windows.** Each Mac app window is its own Windows window, with a taskbar button.
