@@ -140,7 +140,9 @@ try {
     Set-Content -LiteralPath $keyFile -Encoding ASCII -Value @('# test', 'none')
     Expect 'signature without a release key fails' (New-Release 'sigkey' -Assets { param($o) Write-File "$o\SHA256SUMS-$good.txt.sig" 'x' }) @('signature')
     $openssl = Get-OpenSsl3
-    if (-not $openssl) { Write-Host 'SKIP signature verification cases: no OpenSSL 3 here (Git for Windows usr\bin has one)' }
+    # On CI these cases must run: a runner without OpenSSL 3 fails instead of skipping them.
+    if (-not $openssl -and $env:CI) { Write-Host 'FAIL signature verification cases: no OpenSSL 3 on this CI runner'; $failures++ }
+    elseif (-not $openssl) { Write-Host 'SKIP signature verification cases: no OpenSSL 3 here (Git for Windows usr\bin has one)' }
     else {
         $k = Join-Path $tmp 'test-release-key.pem'; $kd = Join-Path $tmp 'test-release-key.der'
         if ((Invoke-Quiet $openssl @('genpkey', '-algorithm', 'ed25519', '-out', $k)) -ne 0 -or
