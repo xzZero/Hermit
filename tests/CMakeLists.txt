@@ -293,6 +293,9 @@ endif()
 if(WSM_TEST_BASH)   # P4 X1
     add_test(NAME hermit_install_xcode_tests COMMAND "${WSM_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/hermit-install-xcode-tests.sh"
         "${PROJECT_SOURCE_DIR}/src/wsm-guest/agent/wsm-install.sh")
+    # 0.3.2 security review M-28.1: the root part of the Xcode install
+    add_test(NAME hermit_xcode_root_tests COMMAND "${WSM_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/hermit-xcode-root-tests.sh"
+        "${PROJECT_SOURCE_DIR}/src/wsm-guest/agent/hermit-xcode-root.sh")
 endif()
 
 add_executable(hermit_integrate_tests hermit_integrate_tests.cpp)

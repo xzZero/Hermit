@@ -1152,6 +1152,8 @@ static int run(const std::filesystem::path& root_path, const std::filesystem::pa
         post("/api/xcode/check", nlohmann::json{{"path", (dir / "Xcode_26.5.xip").string()}}.dump());
         CHECK(c.at("ok") == false && c.at("error").get<std::string>().find("couldn't be found") != std::string::npos);
         CHECK(router.dispatch(req("POST", "/api/xcode/check", with(H, json_ct), "{}")).status == 400);
+        post("/api/xcode/check", nlohmann::json{{"path", "\\\\nas\\share\\Xcode_26.6_Universal.xip"}}.dump());   // I-28.3
+        CHECK(c.at("ok") == false && c.at("error").get<std::string>().find("on another computer") != std::string::npos);
 
         // xcode_refused_is_not_kept
         const auto pending = wsm::runtime::xcode_pending_file(runtime.current().config_dir());

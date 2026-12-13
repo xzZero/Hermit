@@ -4,10 +4,13 @@
 // starts with "xar!"), an Xcode that still runs on Intel Macs (Xcode 27 and later are Apple
 // silicon only), and room for it on the drive that holds the macOS runtime. No Apple ID: Hermit
 // never downloads Xcode itself.
+#include "wsm/guest_app_path.hpp"
+
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
 namespace wsm::runtime {
 
@@ -69,6 +72,14 @@ inline XcodeXipCheck check_xcode_xip(const std::string& file_name, const std::st
     r.ok = true;
     return r;
 }
+
+// Red test commit: not implemented yet.
+inline bool is_unc_path(const std::string&) { return false; }
+struct XcodeFileCheck : XcodeXipCheck {
+    uint64_t free_bytes = 0;
+};
+inline XcodeFileCheck check_xcode_file(const std::string&, const std::string&) { return {}; }
+inline std::string xcode_root_command(const std::string&, const std::vector<std::string>&) { return {}; }
 
 // An Xcode chosen in the setup wizard waits in this file (its UTF-8 path) until macOS is set up;
 // hermitd then starts its install. config_dir: the instance's config folder.
