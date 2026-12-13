@@ -32,6 +32,22 @@ trap '' PIPE HUP
 # The runtime user's own steps (its Launch Services, its icons, its Xcode downloads): as that user
 # when this runs as root; the "sudo" calls below then simply run as root.
 as_user() { if [ "$(id -u)" = 0 ]; then sudo -n -u "${HERMIT_USER:-wsm}" -H "$@"; else "$@"; fi; }
+# Review M-27.5: root never works on the user's own file (it could be swapped or turned into a link
+# between any two steps). take_input <file> makes root's copy in $work: only a plain file, an APFS
+# clone (no extra space) or else read as the user, then the copy must be a plain file with the
+# SHA-256 hermitd sent (HERMIT_INSTALL_SHA256). Sets input to the copy; everything else uses it.
+take_input() {
+    copy=$work/${1##*/}
+    if [ ! -f "$1" ] || [ -L "$1" ]; then echo "ERROR the file to install is not a plain file" >&2; return 1; fi
+    [ -n "${HERMIT_INSTALL_SHA256-}" ] || { echo "ERROR no checksum came with the file" >&2; return 1; }
+    cp -c -X -- "$1" "$copy" 2>/dev/null || as_user cat -- "$1" > "$copy" ||
+        { rm -f "$copy"; echo "ERROR the file to install couldn't be read" >&2; return 1; }
+    sum=$(${WSM_SHA256:-shasum -a 256} "$copy" 2>/dev/null | cut -d' ' -f1)
+    if [ ! -f "$copy" ] || [ -L "$copy" ] || [ "$sum" != "$HERMIT_INSTALL_SHA256" ]; then
+        rm -f "$copy"; echo "ERROR the file changed after Hermit copied it into macOS" >&2; return 1
+    fi
+    input=$copy
+}
 # Xcode: select it, allow debugging, and, only with the licence consent, accept the licence and
 # install the first-launch components now (otherwise the first open shows a licence sheet and an
 # "Install additional components" prompt, which sat behind other windows or ended with Xcode
@@ -168,7 +184,7 @@ handle_file() {
             stage "Unpacking ${x:t:r} (this can take a while)"
             local out="$work/xip${RANDOM}"; mkdir -p "$out"
             ( cd "$out" && xip --expand "$x" >&2 ) || fail "the archive couldn't be unpacked"
-            as_user rm -f "$x"
+            rm -f "$x"   # root's own copy (take_input)
             for a in "$out"/*.app; do intel_runnable "$a" || exit 1; done
             handle_dir "$out" ;;
         *.tar|*.tar.gz|*.tgz|*.tar.bz2|*.tar.xz)
@@ -189,7 +205,8 @@ if [[ "$f" == --builtin ]]; then
     installed+=("$a")
 else
     [[ -e "$f" ]] || fail "file not found"
-    handle_file "$f"
+    take_input "$f" || exit 1
+    handle_file "$input"
 fi
 (( ${#installed} )) || fail "nothing was installed"
 

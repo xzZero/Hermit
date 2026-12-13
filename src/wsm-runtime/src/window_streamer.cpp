@@ -678,8 +678,11 @@ int WindowStreamer::apply_wsm_sudo(bool on) {
     const std::string script = read_text_file(std::filesystem::path(root_) / "src" / "wsm-guest" / "agent" / "hermit-privileged.sh");
     const auto g = guest_root_ssh_for_root(root_);
     if (script.empty() || g.ssh_exe.empty() || g.key.empty()) return -1;
-    // "off" over another login is refused by the script itself: Hermit keeps a way in.
-    const int rc = run_guest_setup(g, privileged_setup_stdin(script, "", on), 30000);
+    // "off" over another login is refused by the script itself: Hermit keeps a way in. The key goes
+    // along, so each start also renews _hermit's key, its "no password" and sshd's key-only block.
+    int rc = -1;
+    try { rc = run_guest_setup(g, privileged_setup_stdin(script, read_text_file(active_vm(root_).guest_dir() / "id_ed25519.pub"), on), 30000); }
+    catch (const std::invalid_argument& e) { stream_log(root_) << "Privileged login not sent: " << e.what() << "\n"; }
     stream_log(root_) << "Passwordless sudo for the macOS user " << (on ? "on" : "off") << ": exit " << rc << "\n";
     return rc == 0 ? 1 : -1;
 }

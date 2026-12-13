@@ -3,6 +3,7 @@
 #include "wsm/guest_setup.hpp"
 #include "wsm/shell_integration.hpp"
 #include "wsm/ssh_tools.hpp"
+#include "wsm/updater.hpp"   // sha256_handle
 
 #include <windows.h>
 
@@ -302,6 +303,17 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
         local = fs::path(staged).string();
         remote_name = safe_remote_name(display_name);
     }
+    // Review M-27.5: macOS installs only root's copy of the file, and only with this SHA-256.
+    std::string sha;
+    {
+        HANDLE h = CreateFileA(local.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+        const bool hashed = h != INVALID_HANDLE_VALUE && sha256_handle(h, sha);
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        if (!hashed) {
+            if (!tmp_pack.empty()) fs::remove(fs::path(widen(tmp_pack, CP_UTF8)), ec);
+            fail("The file couldn't be read."); return;
+        }
+    }
     bool copied = streamer_.copy_to_guest(local, inbox + "/" + remote_name);
     if (!tmp_pack.empty()) fs::remove(fs::path(widen(tmp_pack, CP_UTF8)), ec);
     if (!copied) { fail("The file couldn't be copied into the macOS runtime."); return; }
@@ -309,7 +321,8 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
     // 3. Install inside macOS.
     set(45, "Installing");
     // P4 X1: the Xcode licence consent travels as environment (wsm-install.sh's xcode_first_launch).
-    install_cmd = std::string(xcode_license ? "export WSM_XCODE_LICENSE=accept\n" : "") +
+    install_cmd = "export HERMIT_INSTALL_SHA256=" + sha + "\n" +
+                  std::string(xcode_license ? "export WSM_XCODE_LICENSE=accept\n" : "") +
                   (xcode_license && ios_platform ? "export WSM_XCODE_IOS=1\n" : "") +
                   "set -- " + guest_shell_quote(home + "/inbox/" + remote_name) + " " + guest_shell_quote(home + "/icons") + "\n";
     remove_after = "rm -f ~/" + inbox + "/" + guest_shell_quote(remote_name);   // as the user, its own file

@@ -55,11 +55,11 @@ if [ -n "${HERMIT_PRIV_KEY-}" ]; then
         "$dscl" . -create "/Users/$priv" PrimaryGroupID 20 || exit 3
         "$dscl" . -create "/Users/$priv" NFSHomeDirectory "$home" || exit 3
         "$dscl" . -create "/Users/$priv" IsHidden 1 || exit 3
-        # No usable password (review M-27.2): nothing to see in an argv, nothing for su or sshd
-        # to take. Only the key logs in.
-        "$dscl" . -create "/Users/$priv" Password '*' || exit 3
         echo "hermit-privileged: made $priv ($uid)"
     fi
+    # No usable password (review M-27.2), set on every run: nothing to see in an argv, nothing
+    # for su or sshd to take. Only the key logs in.
+    "$dscl" . -create "/Users/$priv" Password '*' || exit 3
     # Remote Login limited to a group (as the first-boot setup does for wsm): _hermit joins it.
     if "$dscl" . -read /Groups/com.apple.access_ssh >/dev/null 2>&1 &&
        ! "$dscl" . -read /Groups/com.apple.access_ssh GroupMembership 2>/dev/null | grep -qw -- "$priv"; then
@@ -80,7 +80,7 @@ fi
 # here only warns: without a password the key is the only way in anyway.
 sshd_conf=$root/etc/ssh/sshd_config.d/100-hermit.conf
 if grep -q '^Include /etc/ssh/sshd_config.d/\*' "$root/etc/ssh/sshd_config" 2>/dev/null; then
-    printf 'Match User %s\n\tPasswordAuthentication no\n\tKbdInteractiveAuthentication no\n\tAuthenticationMethods publickey\n' "$priv" > "$sshd_conf.hermit-new" &&
+    printf 'Match User %s\n\tPasswordAuthentication no\n\tKbdInteractiveAuthentication no\n\tAuthenticationMethods publickey\nMatch all\n' "$priv" > "$sshd_conf.hermit-new" &&
         chmod 644 "$sshd_conf.hermit-new" && mv -f "$sshd_conf.hermit-new" "$sshd_conf"
     if ! "$sshd" -t >/dev/null 2>&1; then
         rm -f "$sshd_conf" "$sshd_conf.hermit-new"

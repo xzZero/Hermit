@@ -85,11 +85,12 @@ if ! dscl -f "$DS" localonly -read "/Local/Target/Users/$HU" >/dev/null 2>&1; th
     dscl -f "$DS" localonly -create "/Local/Target/Users/$HU" PrimaryGroupID 20
     dscl -f "$DS" localonly -create "/Local/Target/Users/$HU" NFSHomeDirectory "$HH"
     dscl -f "$DS" localonly -create "/Local/Target/Users/$HU" IsHidden 1
-    dscl -f "$DS" localonly -create "/Local/Target/Users/$HU" Password '*'
     dscl -f "$DS" localonly -append "/Local/Target/Groups/com.apple.access_ssh" GroupMembership "$HU" 2>/dev/null || true
 else
     HUID=$(dscl -f "$DS" localonly -read "/Local/Target/Users/$HU" UniqueID 2>/dev/null | awk '{print $2}' || true)
 fi
+# No usable password, also on a runtime where it exists already (review M-27.2).
+dscl -f "$DS" localonly -create "/Local/Target/Users/$HU" Password '*'
 mkdir -p "$D$HH/.ssh"
 printf 'restrict,pty %s\n' "$(cat "$P/authorized_keys")" > "$D$HH/.ssh/authorized_keys"
 chmod 755 "$D$HH"; chmod 700 "$D$HH/.ssh"; chmod 600 "$D$HH/.ssh/authorized_keys"
