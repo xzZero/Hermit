@@ -362,6 +362,10 @@ add_executable(hermit_background_work_tests hermit_background_work_tests.cpp)
 target_link_libraries(hermit_background_work_tests PRIVATE wsm-appman)
 add_test(NAME hermit_background_work_tests COMMAND hermit_background_work_tests)
 
+add_executable(hermit_streamer_stop_tests hermit_streamer_stop_tests.cpp)
+target_link_libraries(hermit_streamer_stop_tests PRIVATE wsm-appman)
+add_test(NAME hermit_streamer_stop_tests COMMAND hermit_streamer_stop_tests)
+
 # Built with the same manifest as Hermit's programs (UTF-8 code page, long paths).
 add_executable(hermit_utf8_paths_tests hermit_utf8_paths_tests.cpp "${PROJECT_SOURCE_DIR}/src/wsm-runtime/hermit.manifest")
 target_link_libraries(hermit_utf8_paths_tests PRIVATE wsm-core)

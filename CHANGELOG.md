@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.3.3 (unreleased)
+## 0.3.4 (unreleased)
 
-User notes: [docs/release/0.3.3-notes.md](docs/release/0.3.3-notes.md).
+User notes: [docs/release/0.3.4-notes.md](docs/release/0.3.4-notes.md).
 
 ### Features
 
@@ -21,6 +21,10 @@ User notes: [docs/release/0.3.3-notes.md](docs/release/0.3.3-notes.md).
   launch there, `/Applications` last. It no longer uses the macOS user's sudo or runs xcodebuild
   from `/Applications`. `hmt --xcode-install` goes through hermitd's Xcode check
   (`/api/xcode/install`) and refuses a .xip on another computer before it opens it.
+
+## 0.3.3 (unreleased)
+
+User notes: [docs/release/0.3.3-notes.md](docs/release/0.3.3-notes.md).
 
 ### Security
 
@@ -43,11 +47,25 @@ User notes: [docs/release/0.3.3-notes.md](docs/release/0.3.3-notes.md).
 
 - `hmt.exe` embeds `hermit.manifest` (longPathAware, UTF-8 code page) like hermitd, HermitManager,
   hermitlaunch and hermitdbg; it had no manifest. A ctest checks every Hermit exe for it.
+- Window streamer: `stop()` terminates both guest shells (the user's and the root shell) under
+  `handle_mu_` (it read the handles without a lock while `quick()` could replace them), and no new
+  shell starts after `stop()`. The wait for detached helpers at destruction is bounded (60 s):
+  past it Hermit logs the count to `logs\runtime.log` and exits instead of freeing the streamer
+  under them.
 
 ### Build
 
 - `packaging\release-local.ps1`: `-ReimsSource`, `-InnoDir`, `-Strip` and `-Bash` have no
   machine-specific default any more; each is required and checked before `-OutDir` is created.
+- The release workflow checks `Hermit-Setup-<version>.exe` itself. It installs the Setup exe for
+  the runner's user into a temp folder, checks that it put exactly the zip's files there (plus
+  `setup\user-path.ps1` and Inno's uninstaller), scans them for secrets and uninstalls it.
+  Earlier releases skipped the installer check. `packaging/verify-release.ps1` takes the install
+  folder as `-InstalledDir` and never runs the installer; on CI it fails without one.
+- The release workflow's sign job accepts the `HERMIT_RELEASE_SIGNING_KEY` secret with CRs,
+  padded or blank lines, or as base64 of the whole PEM (v0.3.2's job failed with "Could not read
+  private key"). It checks the key with `openssl pkey` first and fails with "is not a valid PEM
+  private key" without printing it.
 
 ## 0.3.2
 
