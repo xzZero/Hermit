@@ -80,8 +80,16 @@ function raise(dir, out) {
     // Attribute and action names must be NSStrings: a JS string gives kAXErrorIllegalArgument.
     var err = $.AXUIElementCopyAttributeValue(app, $('AXWindows'), ref);
     if (err !== 0) return 'error AXWindows ' + err;
-    var wins = both(ref[0], ObjC.castRefToObject, function (x) { x.count; return x; });
-    var n = Math.min(Number(wins.count), 50);
+    // The window list comes back as a JS array (seen on Tahoe) or as an NSArray (or a Ref to one):
+    // a JS array of the elements either way.
+    var wins = both(ref[0], ObjC.castRefToObject, function (x) {
+        if (Array.isArray(x)) return x;
+        if (typeof x.objectAtIndex !== 'function') throw new Error('AXWindows is not a list');
+        var list = [];
+        for (var j = 0; j < Number(x.count); j++) list.push(x.objectAtIndex(j));
+        return list;
+    });
+    var n = Math.min(wins.length, 50);
     var yes = $.NSNumber.numberWithBool(true);
     $.AXUIElementSetAttributeValue(app, $('AXFrontmost'), yes);
     // Accessibility lists an app's windows front to back like the window server, so the window at
@@ -92,7 +100,7 @@ function raise(dir, out) {
         if (age() > 4) break;
         if (order[k] >= n) continue;
         var before = appWindows(pid)[0];
-        var e = both(wins.objectAtIndex(order[k]), ObjC.castObjectToRef, function (w) {
+        var e = both(wins[order[k]], ObjC.castObjectToRef, function (w) {
             var r = $.AXUIElementPerformAction(w, $('AXRaise'));
             $.AXUIElementSetAttributeValue(w, $('AXMain'), yes);
             return r;
