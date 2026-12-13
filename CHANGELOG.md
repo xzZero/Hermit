@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.2 (unreleased)
+
+User notes: [docs/release/0.3.2-notes.md](docs/release/0.3.2-notes.md).
+
+### Fixes
+
+- Close works for a Mac window stacked exactly under another window of the same app (L-604).
+  Hermit closes that very window through its helper `hmt-raise`. Without the Accessibility
+  permission for `hmt-raise`, Hermit raises the app and clicks the red button as before.
+
 ## 0.3.1 (unreleased)
 
 User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).

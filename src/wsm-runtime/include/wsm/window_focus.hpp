@@ -40,10 +40,11 @@ struct RaiseQueue {
     }
 };
 // A raise of the app (wid 0: `open -b`), or of one of its windows through the guest helper
-// hmt-raise (stacked windows: no title spot to click).
+// hmt-raise (stacked windows: no title spot to click); close: hmt-raise also closes that window.
 struct RaiseRequest {
     std::string bundle;
     uint32_t pid = 0, wid = 0;
+    bool close = false;
     bool operator==(const RaiseRequest&) const = default;
 };
 // Raises within 300 ms of the last one are skipped for the same window only (a second title click

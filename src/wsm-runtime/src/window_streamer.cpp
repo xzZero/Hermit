@@ -1380,7 +1380,7 @@ void WindowStreamer::request_raise(const std::string& bundle, uint32_t pid, uint
 // kind of failure is logged once, and "no permission" shows the Accessibility hint once.
 bool WindowStreamer::raise_window(const RaiseRequest& r) {
     std::string out;
-    quick(guest_raise_command(r.pid, r.wid), &out, 8000);
+    quick(guest_raise_command(r.pid, r.wid, r.close), &out, 8000);
     const GuestRaise result = parse_guest_raise(out);
     RaiseFollowUp follow;
     bool log = false;
@@ -2563,15 +2563,24 @@ bool WindowStreamer::on_window_action(const proto::WindowActionEvent& ev) {
         // this window to the front first, then click. L-604: `open -b` raises the app's front
         // window, not this one (7 Terminal windows restored at boot: Close did nothing), so a
         // visible spot of its title bar that is plain bar (hit_caption, not a control on it) is
-        // clicked; `open -b` only when there is none.
+        // clicked. When there is none, hmt-raise closes it by number (Accessibility); `open -b` and
+        // the red button only when hmt-raise cannot (no permission, an old guest, a failure).
         const uint64_t host_id = kIdBase | g.wid;
         const auto title = visible_title_point({g.x, g.y, g.w, g.h, g.z}, windows, sw, sh,
             [&](int px, int py) { return hit_caption(host_id, px - g.x, py - g.y) == 2; });   // HTCAPTION
         if (title) stream_log(root_) << "close " << g.wid << ": raise by its title at " << title->first << "," << title->second << "\n";
-        else stream_log(root_) << "close " << g.wid << ": no visible title spot, raise the app (open -b)\n";
-        std::thread([this, bundle = g.bundle, wid = g.wid, seen = g.buttons_seen, geo, x, y, click, title] {
+        else stream_log(root_) << "close " << g.wid << ": no visible title spot, asking hmt-raise\n";
+        std::thread([this, bundle = g.bundle, pid = g.pid, wid = g.wid, seen = g.buttons_seen, geo, x, y, click, title] {
             if (title) click(title->first, title->second);
-            else quick(gui_open_command(bundle), nullptr, 15000);
+            else {
+                bool due = false;
+                {
+                    std::lock_guard<std::mutex> lk(raise_mu_);
+                    due = helper_due(raise_noperm_ms_, now_ms());
+                }
+                if (due && raise_window({bundle, pid, wid, true})) return;   // closed by hmt-raise
+                quick(gui_open_command(bundle), nullptr, 15000);
+            }
             if (seen) { Sleep(300); click(x, y); return; }
             // Up to ~1 s for a frame of the window in front that shows the coloured buttons (a
             // title click does not wait for the guest as `open` does); then the red button from

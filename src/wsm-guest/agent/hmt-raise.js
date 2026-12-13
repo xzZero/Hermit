@@ -4,8 +4,10 @@
 // hermit-guest-setup.sh builds it into /usr/local/hermit/libexec/hmt-raise.app, an applet that
 // LaunchServices starts, so macOS keeps the Accessibility permission for hmt-raise itself.
 // hermitd writes "<pid> <window number>" to ~/Library/Caches/Hermit/raise.req, opens the app
-// and reads the first line of raise.out:
-//   ok        the window is now the app's front window and the app is frontmost
+// and reads the first line of raise.out. "<pid> <window number> close" (L-604, Close with no
+// visible title spot) raises that window the same way, then presses its close button.
+//   ok        the window is now the app's front window and the app is frontmost (close: and its
+//             close button was pressed; a "save changes" sheet may still keep it open)
 //   noperm    Accessibility is off for hmt-raise (nothing is asked; hermitd shows a hint)
 //   missed    no window of the app came to the front as that window
 //   error ... a bad or stale request (older than 8 s), or an unexpected failure
@@ -36,8 +38,8 @@ function both(x, cast, f) {
 function raise(dir) {
     var path = dir + 'raise.req';
     var req = $.NSString.stringWithContentsOfFileEncodingError(path, $.NSUTF8StringEncoding, null);
-    var a = (req && !req.isNil()) ? ObjC.unwrap(req).trim().split(/\s+/).map(Number) : [];
-    var pid = a[0], wid = a[1];
+    var a = (req && !req.isNil()) ? ObjC.unwrap(req).trim().split(/\s+/) : [];
+    var pid = Number(a[0]), wid = Number(a[1]), close = a[2] === 'close';
     if (!(pid > 0 && wid > 0)) return 'error request';
     if (!$.AXIsProcessTrusted()) return 'noperm';
     // hermitd waits 8 s; an older request (a slow first start, or the warm-up start after setup)
@@ -62,16 +64,31 @@ function raise(dir) {
     for (var i = 0; i < n; i++) if (i !== rank) order.push(i);
     for (var k = 0; k < order.length; k++) {
         if (order[k] >= n) continue;
+        var raised = null, before = appWindows(pid)[0];
         var e = both(wins.objectAtIndex(order[k]), ObjC.castObjectToRef, function (w) {
             var r = $.AXUIElementPerformAction(w, $('AXRaise'));
             $.AXUIElementSetAttributeValue(w, $('AXMain'), yes);
+            raised = w;
             return r;
         });
         if (e !== 0 && k === 0) return 'error AXRaise ' + e;
         for (var t = 0; t < 10; t++) {
-            if (appWindows(pid)[0] === wid) return 'ok';
-            delay(0.03);
+            if (appWindows(pid)[0] !== wid) { delay(0.03); continue; }
+            if (!close) return 'ok';
+            // Close only the element whose raise brought the window to the front, or Accessibility's
+            // front window when it was in front already: never another window of the app.
+            if (before !== wid || order[k] === 0) return pressClose(raised);
+            break;
         }
     }
     return 'missed';
+}
+
+// The raised window's red button, pressed as a click on it would be (the app may still ask to save).
+function pressClose(w) {
+    var ref = Ref();
+    var err = $.AXUIElementCopyAttributeValue(w, $('AXCloseButton'), ref);
+    if (err !== 0) return 'error AXCloseButton ' + err;
+    var e = both(ref[0], ObjC.castObjectToRef, function (b) { return $.AXUIElementPerformAction(b, $('AXPress')); });
+    return e === 0 ? 'ok' : 'error AXPress ' + e;
 }
