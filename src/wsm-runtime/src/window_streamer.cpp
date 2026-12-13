@@ -46,6 +46,7 @@
 #include <cstdlib>
 #include <cctype>
 #include <set>
+#include <random>
 
 namespace wsm::runtime {
 
@@ -1379,9 +1380,12 @@ void WindowStreamer::request_raise(const std::string& bundle, uint32_t pid, uint
 // hmt-raise: true when it raised the window. Otherwise the caller raises the app as before; each
 // kind of failure is logged once, and "no permission" shows the Accessibility hint once.
 bool WindowStreamer::raise_window(const RaiseRequest& r) {
+    std::random_device rd;   // MSVC: rand_s, a CSPRNG
+    char nonce[33];
+    std::snprintf(nonce, sizeof nonce, "%08x%08x%08x%08x", rd(), rd(), rd(), rd());
     std::string out;
-    quick(guest_raise_command(r.pid, r.wid), &out, 8000);
-    const GuestRaise result = parse_guest_raise(out);
+    quick(guest_raise_command(r.pid, r.wid, nonce), &out, 8000);
+    const GuestRaise result = parse_guest_raise(out, nonce);
     RaiseFollowUp follow;
     bool log = false;
     const std::string marker = root_ + "\\runtime\\config\\accessibility-hint-shown";
