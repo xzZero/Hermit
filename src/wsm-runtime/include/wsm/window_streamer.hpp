@@ -459,6 +459,9 @@ private:
     std::string last_clip_;
     Shell sh_;        // the runtime user
     Shell root_sh_;   // root (quick_root)
+    // stop() ran: quick_on() starts no shell. Set under handle_mu_, which also guards publishing
+    // and clearing sh_.proc, so stop() never terminates a closed handle.
+    std::atomic<bool> stopped_{false};
     std::atomic<int64_t> last_raise_ms_{0};
     std::atomic<uint32_t> last_raise_wid_{0};
     std::mutex raise_mu_;
