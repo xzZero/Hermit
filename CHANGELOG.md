@@ -13,6 +13,15 @@ User notes: [docs/release/0.3.3-notes.md](docs/release/0.3.3-notes.md).
 
 - `packaging\release-local.ps1`: `-ReimsSource`, `-InnoDir`, `-Strip` and `-Bash` have no
   machine-specific default any more; each is required and checked before `-OutDir` is created.
+- The release workflow checks `Hermit-Setup-<version>.exe` itself. It installs the Setup exe for
+  the runner's user into a temp folder, checks that it put exactly the zip's files there (plus
+  `setup\user-path.ps1` and Inno's uninstaller), scans them for secrets and uninstalls it.
+  Earlier releases skipped the installer check. `packaging/verify-release.ps1` takes the install
+  folder as `-InstalledDir` and never runs the installer; on CI it fails without one.
+- The release workflow's sign job accepts the `HERMIT_RELEASE_SIGNING_KEY` secret with CRs,
+  padded or blank lines, or as base64 of the whole PEM (v0.3.2's job failed with "Could not read
+  private key"). It checks the key with `openssl pkey` first and fails with "is not a valid PEM
+  private key" without printing it.
 
 ## 0.3.2
 
