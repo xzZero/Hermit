@@ -1,8 +1,9 @@
 name: Hermit QEMU build
 
-# Builds the Pascal-patched QEMU on GitHub's runner with the same steps as release.yml and
-# uploads it as an Actions artifact, so the owner can guest-test that exact binary and then pin
-# its stripped SHA-256 in packaging/qemu-manifest.json (L-808). No release, no tag.
+# Builds the Pascal-patched QEMU, reims-ctl and reims-util on GitHub's runner with the same steps
+# as release.yml and uploads them as two Actions artifacts, so the owner can guest-test those exact
+# binaries and then pin them: QEMU's stripped SHA-256 in packaging/qemu-manifest.json (L-808),
+# reims-ctl's and reims-util's in release.yml and release-local.ps1 (L-810). No release, no tag.
 # Started by hand only, twice per QEMU, patch or lock change, to prove two runner builds are
 # bit-identical (owner minutes policy 2026-12-10, plan R-4). No concurrency group: the two
 # runs on the same ref must not cancel each other.
@@ -23,19 +24,31 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Build patched QEMU
+      - name: Build patched QEMU, reims-ctl and reims-util
         uses: ./.github/actions/build-qemu-reims
         with:
-          parts: qemu
+          parts: qemu,ctl,util
           jobs: '4'
 
       # What packaging ships: the stripped qemu-system-x86_64.exe in bin\ beside its DLLs, and
       # share\. SHA256SUMS lists every file; qemu-manifest.json pins the stripped
       # bin/qemu-system-x86_64.exe and, in "files", every other file packaging ships.
-      - name: Assemble artifact
+      # reims-ctl.exe and reims-util.exe leave bin\ for an artifact of their own, as release.yml
+      # moves them to cache\cargo\bin.
+      - name: Assemble artifacts
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $t = 'build/reims-tools-artifact'
+          if (Test-Path $t) { Remove-Item -Recurse -Force $t }
+          New-Item -ItemType Directory -Path $t | Out-Null
+          foreach ($exe in 'reims-ctl.exe', 'reims-util.exe') { Move-Item "build/qemu-reims/bin/$exe" $t }
+          $tools = foreach ($exe in 'reims-ctl.exe', 'reims-util.exe') {
+            '{0}  {1}' -f (Get-FileHash -Algorithm SHA256 -LiteralPath "$t/$exe").Hash.ToLowerInvariant(), $exe
+          }
+          Set-Content -LiteralPath "$t/SHA256SUMS" -Value $tools -Encoding ascii
+          $tools
+          & "$t/reims-ctl.exe" --version
           $a = 'build/qemu-artifact'
           if (Test-Path $a) { Remove-Item -Recurse -Force $a }
           New-Item -ItemType Directory -Path $a | Out-Null
@@ -55,5 +68,13 @@ jobs:
         with:
           name: qemu-reims-${{ github.sha }}
           path: build/qemu-artifact
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload reims-ctl and reims-util
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reims-tools-${{ github.sha }}
+          path: build/reims-tools-artifact
           if-no-files-found: error
           retention-days: 90
