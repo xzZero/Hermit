@@ -1138,7 +1138,10 @@ static int run(const std::filesystem::path& root_path, const std::filesystem::pa
             code = r.status;
             c = nlohmann::json::parse(r.body);
         };
-        CHECK(!fs::exists(runtime.current().ready_marker()));
+        // Not set up here: an earlier block marks the default runtime ready; set that aside.
+        const auto ready = runtime.current().ready_marker(), held = fs::path(ready.string() + ".held");
+        const bool was_ready = fs::exists(ready);
+        if (was_ready) fs::rename(ready, held);
         post("/api/xcode/check", good);
         CHECK(code == 200 && c.at("ok") == true && c.at("version") == "26.6");
         CHECK(c.at("need_bytes").get<uint64_t>() > 10'000'000'000ull && c.at("free_bytes").get<uint64_t>() > 0);
@@ -1181,6 +1184,7 @@ static int run(const std::filesystem::path& root_path, const std::filesystem::pa
         for (const char* p : {"/api/xcode/check", "/api/xcode/install", "/api/xcode/cancel", "/api/dialog/pick-xcode"})
             CHECK(router.dispatch(req("POST", p, guest, good)).status == 403);
         CHECK(router.dispatch(req("GET", "/api/xcode/status", guest)).status == 403);
+        if (was_ready) fs::rename(held, ready);
     }
     const auto wait_for = [&](const wsm::http::HttpResponse& started) {
         nlohmann::json t;

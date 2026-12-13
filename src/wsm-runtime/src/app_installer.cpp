@@ -120,6 +120,8 @@ int run_hidden_w(std::wstring cmdline, DWORD timeout_ms) {
     return static_cast<int>(code);
 }
 
+const char* const kCancelled = "The install was cancelled.";
+
 } // namespace
 
 std::string install_failure_reason(int rc, const std::string& last_error) {
@@ -166,6 +168,7 @@ uint64_t AppInstaller::start(const std::string& raw, bool open_after, bool accep
     while (!path.empty() && (path.back() == '\r' || path.back() == '\n' || path.back() == ' ' || path.back() == '"')) path.pop_back();
     while (!path.empty() && (path.front() == '"' || path.front() == ' ')) path.erase(0, 1);
     uint64_t job = next_job_.fetch_add(1);
+    cancel_.store(false);
     {
         std::lock_guard<std::mutex> lk(mu_);
         st_ = InstallStatus{};
@@ -197,6 +200,19 @@ uint64_t AppInstaller::start_builtin(const std::string& a, bool open_after) {
     if (worker_.joinable()) worker_.join();
     worker_ = std::thread(&AppInstaller::run, this, job, a, open_after, true, true, false);
     return job;
+}
+
+bool AppInstaller::cancel() {
+    if (!busy_.load() || cancel_.exchange(true)) return busy_.load();
+    set(status().percent, "Cancelling");
+    // wsm-install.sh ignores a closed ssh session (P7-S1), so stop its long steps in macOS: each
+    // then fails and the script cleans up, removing a half-copied app (install_app). The [x] in
+    // each pattern keeps pkill -f from matching the shell that runs this command.
+    std::thread([this] {
+        streamer_.guest_exec("sudo pkill -f 'xip --expan[d]'; sudo pkill -f 'ditto .*/Application[s]/'; "
+                             "pkill -f 'xcodebuild -downloadPlatfor[m]'; true", nullptr, 30000);
+    }).detach();
+    return true;
 }
 
 InstallStatus AppInstaller::status() const {
@@ -249,10 +265,11 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
     if (!runtime_.ensure_running(err)) { fail("The macOS runtime couldn't start: " + err); return; }
     if (!was_running || !streamer_.watching()) streamer_.kick();
     bool up = false;
-    for (int i = 0; i < 120 && !up; ++i) {
+    for (int i = 0; i < 120 && !up && !cancel_.load(); ++i) {
         up = streamer_.guest_exec("true", nullptr, 15000) == 0;
         if (!up) Sleep(2000);
     }
+    if (cancel_.load()) { fail(kCancelled); return; }
     if (!up) { fail("The macOS runtime didn't respond. Try again in a minute."); return; }
 
     // Hermit 0.3.0: ~/Library/Caches/Hermit (made here on an older guest), else Hermit's folder.
@@ -308,6 +325,10 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
     bool copied = streamer_.copy_to_guest(local, inbox + "/" + remote_name);
     if (!tmp_pack.empty()) fs::remove(fs::path(widen(tmp_pack, CP_UTF8)), ec);
     if (!copied) { fail("The file couldn't be copied into the macOS runtime."); return; }
+    if (cancel_.load()) {
+        streamer_.guest_exec("rm -f ~/" + inbox + "/" + remote_name, nullptr, 20000);
+        fail(kCancelled); return;
+    }
 
     // 3. Install inside macOS.
     set(45, "Installing");
@@ -331,6 +352,7 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
                 if (f.size() >= 5 && !f[0].empty()) found.push_back({f[0], f[1], f[2], f[3], f[4]});
             }
         });
+    if (cancel_.load()) { fail(kCancelled); return; }   // a finished Xcode joins the library by the app sync
     if (rc != 0 || found.empty()) {
         const std::string why = install_failure_reason(rc, last_error);
         fail(std::string(builtin ? "Couldn't add " : "Couldn't install ") +

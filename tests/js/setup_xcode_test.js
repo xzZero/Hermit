@@ -8,7 +8,7 @@ const file = process.argv[2];
 const unhandled = [];
 process.on("unhandledRejection", (e) => unhandled.push(String(e && e.stack || e)));
 
-const GOOD = "H:\\WSMac-share\\Xcode_26.6_Universal.xip", NEW = "H:\\WSMac-share\\Xcode_27.2.xip";
+const GOOD = "D:\\Downloads\\Xcode_26.6_Universal.xip", NEW = "D:\\Downloads\\Xcode_27.2.xip";
 const CHECKS = {
   [GOOD]: { ok: true, version: "26.6", need_bytes: 37e9, free_bytes: 500e9 },
   [NEW]: { ok: false, error: "Xcode 27.2 runs only on Apple silicon Macs, and macOS in Hermit runs on an Intel processor. Choose Xcode 26 or earlier." },

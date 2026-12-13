@@ -104,7 +104,8 @@ install_app() {             # copy an .app bundle into /Applications
     [[ "${src:A}" == "${dst:A}" ]] && return 0
     stage "Installing ${1:t:r}"
     sudo rm -rf "$dst"
-    sudo ditto "$src" "$dst" || fail "couldn't copy ${1:t}"
+    # A stopped copy (Cancel, a full disk) leaves no half app behind.
+    sudo ditto "$src" "$dst" || { sudo rm -rf "$dst"; fail "couldn't copy ${1:t}"; }
     sudo xattr -dr com.apple.quarantine "$dst" 2>/dev/null
     installed+=("$dst")
 }

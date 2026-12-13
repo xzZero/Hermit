@@ -12,6 +12,15 @@ User notes: [docs/release/0.3.2-notes.md](docs/release/0.3.2-notes.md).
   checks the whole line. The GPU option ROM and kexts are reims-vgpu's own prebuilt files at the
   same commit (unchanged bytes). The release build no longer downloads anything from WSM.
 
+### Features
+
+- Setup and Settings > Developer: **Install Xcode for iOS development** (off by default) from the
+  user's own Xcode `.xip`. hermitd checks it first (`POST /api/xcode/check`: a xar archive, Xcode
+  26 or earlier by Apple's file name, free space on the runtime drive). A choice made before macOS
+  is set up waits in `<instance config>\xcode-pending` and starts once the runtime is ready
+  (`/api/xcode/install`, `/api/xcode/status`, `/api/xcode/cancel`). Cancel stops xip, the copy into
+  `/Applications` (a half-copied app is removed) and the iOS platform download.
+
 ## 0.3.1
 
 User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).

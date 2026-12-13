@@ -52,6 +52,10 @@ public:
     uint64_t start_builtin(const std::string& guest_app_path, bool open_after = true);
     InstallStatus status() const;
     bool busy() const { return busy_.load(); }
+    // 0.3.2: stops the running install. A copy into macOS finishes first; in macOS, xip, the
+    // copy into /Applications and the iOS platform download are stopped, and the job ends with
+    // "The install was cancelled.". Returns at once; false when nothing runs.
+    bool cancel();
     std::string status_json() const;
 
 private:
@@ -68,6 +72,7 @@ private:
     mutable std::mutex mu_;
     InstallStatus st_;
     std::atomic<bool> busy_{false};
+    std::atomic<bool> cancel_{false};
     std::atomic<uint64_t> next_job_{1};
     std::thread worker_;
 };
