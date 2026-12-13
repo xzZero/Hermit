@@ -20,6 +20,8 @@ The aim is a WSL-style experience for macOS:
 - Public releases with a correct license bundle, a signed installer and an own update feed (planned).
 - An iOS development path within what the hardware allows (planned).
 
+Inside macOS, Hermit needs one optional permission: Accessibility for its helper `hmt-raise`, so that typing reaches the right window when an app's windows are stacked exactly on top of each other. Turn it on once in System Settings > Privacy & Security > Accessibility; Hermit shows a hint the first time it is needed.
+
 Non-goals: shipping a macOS image (macOS is always downloaded from Apple during setup), macOS newer than Tahoe, GPU compute, mirrored networking.
 
 Apart from the first `hmt.exe` commands, none of the planned items above exist yet.

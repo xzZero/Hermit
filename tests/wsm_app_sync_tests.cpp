@@ -135,12 +135,57 @@ int main() {
         CHECK(!q.request("B") && !q.request("C"));   // the worker is busy with A: C replaces B
         CHECK(q.next() == std::optional<std::string>("C"));
         CHECK(!q.next() && q.request("D"));    // idle again: the next request starts a worker
+        // Stacked windows: one raise per window, not per app. Terminal window 57 right after 47
+        // (same pid) is raised too; the same window again within 300 ms is not (no double click).
+        CHECK(raise_gate_skips(47, 1000, 47, 1200));
+        CHECK(!raise_gate_skips(47, 1000, 57, 1200));
+        CHECK(!raise_gate_skips(47, 1000, 47, 1300));
+        // The Tahoe run: Terminal windows stacked exactly at (176,306) under window 47 at
+        // (89,219), and a privacy prompt over the only uncovered strip: no title spot.
+        const std::vector<FocusBounds> tahoe{{89,219,877,499,10,2518}, {176,306,877,499,9,2518},
+                                             {176,306,877,499,8,2518}, {830,212,260,274,11,0}};
+        CHECK(!visible_title_point(tahoe[2], tahoe, 2560, 1440));
+        CHECK(!visible_title_point(tahoe[1], tahoe, 2560, 1440));
+        // hmt-raise's answer (the last "hmt-raise: " line; other shell output may come before it).
+        CHECK(parse_guest_raise("hmt-raise: ok\n") == GuestRaise::Raised);
+        CHECK(parse_guest_raise("noise\nhmt-raise: noperm\n") == GuestRaise::NoPermission);
+        CHECK(parse_guest_raise("hmt-raise: missed\n") == GuestRaise::Failed);
+        CHECK(parse_guest_raise("hmt-raise: \n") == GuestRaise::Failed);   // an old guest without the helper
+        CHECK(parse_guest_raise("") == GuestRaise::Failed);
+        CHECK(parse_guest_raise("hmt-raise: okay\n") == GuestRaise::Failed);
+        // Anything but a raise falls back to raising the app as before; "no permission" shows the
+        // Accessibility hint once, never again.
+        bool hint_shown = false;
+        auto f = raise_follow_up(GuestRaise::Raised, hint_shown);
+        CHECK(!f.open_app && !f.hint && !hint_shown);
+        f = raise_follow_up(GuestRaise::Failed, hint_shown);
+        CHECK(f.open_app && !f.hint && !hint_shown);
+        f = raise_follow_up(GuestRaise::NoPermission, hint_shown);
+        CHECK(f.open_app && f.hint && hint_shown);
+        f = raise_follow_up(GuestRaise::NoPermission, hint_shown);
+        CHECK(f.open_app && !f.hint);
+        // A window raise runs through the same queue as an app raise; the newest wins.
+        RaiseQueue<RaiseRequest> rq;
+        CHECK(rq.request({"com.apple.Terminal", 2518, 57}));
+        CHECK(!rq.request({"com.apple.Terminal", 2518, 49}));
+        const auto r = rq.next();
+        CHECK(r && r->wid == 49 && r->pid == 2518 && r->bundle == "com.apple.Terminal");
+        CHECK(!rq.next());
         // A held press keeps its place: the pointer move before it is sent first, the ones after follow it.
         CHECK((synchronized_input_batches({"Mbefore", "H5 1 2\tpress", "Mafter", "Eleft-up"}) ==
                std::vector<std::string>{"before", "H5 1 2\tpress", "after,left-up"}));
     }
     CHECK(gui_open_command("com.apple.Safari").find("asuser") != std::string::npos);
     CHECK(gui_open_command("/Applications/Alice's App.app").find("'\\''") != std::string::npos);
+    {   // hmt-raise goes through LaunchServices (its own Accessibility permission), waits for it, in the background.
+        const std::string c = guest_raise_command(2518, 57);
+        CHECK(c.find("asuser") != std::string::npos);
+        CHECK(c.find("/usr/bin/open -W -g '/usr/local/hermit/libexec/hmt-raise.app'") != std::string::npos);
+        CHECK(c.find("echo '2518 57' > \"$d/raise.req\"") != std::string::npos);
+        CHECK(c.find("rm -f \"$d/raise.out\"") < c.find("/usr/bin/open"));   // never an old answer
+        CHECK(c.find("hmt-raise: ") != std::string::npos);
+        CHECK(c.find("TCC") == std::string::npos && c.find("tccutil") == std::string::npos);
+    }
     const auto clicks = synchronized_input_batches({"Mold-position", "Mclick-position", "Eleft-down", "Eleft-up", "Eright-down", "Eright-up"});
     CHECK(clicks.size() == 4 && clicks[0] == "click-position,left-down");
     CHECK(clicks[1] == "left-up" && clicks[2] == "right-down" && clicks[3] == "right-up");

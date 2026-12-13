@@ -41,7 +41,7 @@ std::optional<GuestSetupFiles> load_guest_setup_files(const std::filesystem::pat
                                                           {&f.interop, "hermit-interop.sh"}, {&f.boot, "hermit-boot.sh"},
                                                           {&f.plist, "com.hermit.boot.plist"},
                                                           {&f.git_credential, "git-credential-hermit.sh"},
-                                                          {&f.sim, "hmt-sim.sh"}};
+                                                          {&f.sim, "hmt-sim.sh"}, {&f.raise, "hmt-raise.js"}};
     for (const auto& [text, name] : parts) {
         auto t = read_text(agent_dir / name);
         if (!t) return std::nullopt;
@@ -86,6 +86,7 @@ std::string guest_setup_stdin(const GuestSetupFiles& files, const std::vector<Sh
     out += payload_function("hermit_payload_boot", files.boot);
     out += payload_function("hermit_payload_plist", files.plist);
     out += payload_function("hermit_payload_git_credential", files.git_credential);
+    out += payload_function("hermit_payload_raise", files.raise);
     return out + files.setup;
 }
 

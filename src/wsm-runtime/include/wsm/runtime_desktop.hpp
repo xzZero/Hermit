@@ -46,10 +46,20 @@ inline const char* desktop_probe_command() {
            "printf 'LOGIN '; ps -p \"$L\" -o etime=; "
            "else echo BOOTING; fi";
 }
-inline std::string gui_open_command(const std::string& app) {
+inline std::string gui_open_command(const std::string& app, const std::string& flags = "") {
     const char* option = app.find('/') != std::string::npos ? "" : app.find('.') != std::string::npos ? "-b " : "-a ";
-    return "sudo -n /bin/launchctl asuser $(id -u) /usr/bin/sudo -n -u \"$(id -un)\" /usr/bin/open " +
+    return "sudo -n /bin/launchctl asuser $(id -u) /usr/bin/sudo -n -u \"$(id -un)\" /usr/bin/open " + flags +
            std::string(option) + guest_shell_quote(app);
+}
+// Stacked windows: hmt-raise (hermit-guest-setup.sh builds it) brings window wid of pid to the
+// front through Accessibility. Opened by LaunchServices, so macOS keeps that permission for
+// hmt-raise itself, not for ssh; -W waits until it quits, -g keeps it in the background. Prints
+// "hmt-raise: <answer>" (parse_guest_raise); an old answer is removed first.
+inline std::string guest_raise_command(uint32_t pid, uint32_t wid) {
+    return "d=~/Library/Caches/Hermit; mkdir -p \"$d\" && rm -f \"$d/raise.out\" && echo '" + std::to_string(pid) + " " +
+           std::to_string(wid) + "' > \"$d/raise.req\" && " +
+           gui_open_command("/usr/local/hermit/libexec/hmt-raise.app", "-W -g ") +
+           "; echo \"hmt-raise: $(head -n 1 \"$d/raise.out\" 2>/dev/null)\"";
 }
 inline std::string recover_runtime_account_command(uint32_t pid) {
     const auto p = std::to_string(pid);

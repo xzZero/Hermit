@@ -78,6 +78,9 @@ int main() {
     CHECK(in.find("hermit_payload_interop() {") != std::string::npos);
     // P7-A: the iOS Simulator helper rides along as /usr/local/hermit/bin/hmt-sim.
     CHECK(in.find("hermit_payload_sim() {\ncat <<'HERMIT_PAYLOAD_END'\n#!/bin/sh\n# hmt-sim (P7)") != std::string::npos);
+    // Stacked windows: hmt-raise's script, built into /usr/local/hermit/libexec/hmt-raise.app.
+    CHECK(in.find("hermit_payload_raise() {\ncat <<'HERMIT_PAYLOAD_END'\n// hmt-raise:") != std::string::npos);
+    CHECK(in.find(files->setup) > in.find("hermit_payload_raise() {"));
     CHECK(in.find(files->setup) != std::string::npos && in.find(files->setup) > in.find("hermit_payload_plist() {"));
     CHECK(guest_setup_stdin(*files, {}, false, kToken, 17521, "v").rfind("HERMIT_SHARES=''\nHERMIT_APPEND_PATH='false'\n", 0) == 0);
 
@@ -90,6 +93,9 @@ int main() {
     CHECK(rejected(broken, kSecond, kToken));
     broken = *files;
     broken.sim += "\nHERMIT_PAYLOAD_END\n";
+    CHECK(rejected(broken, kSecond, kToken));
+    broken = *files;
+    broken.raise += "\nHERMIT_PAYLOAD_END\n";
     CHECK(rejected(broken, kSecond, kToken));
 
     {   // P4 D1: the developer tools stdin. No consent, no "yes"; a quote never reaches the guest.
