@@ -191,6 +191,14 @@ int main() {
         CHECK(c.find("rm -f \"$d/raise.out\"") < c.find("/usr/bin/open"));   // never an old answer
         CHECK(c.find("hmt-raise: ") != std::string::npos);
         CHECK(c.find("TCC") == std::string::npos && c.find("tccutil") == std::string::npos);
+        // L-604: Close of a window with no visible title spot asks hmt-raise to close it by number
+        // (AXPress on its close button); a plain raise request stays "<pid> <wid>".
+        const std::string closing = guest_raise_command(2518, 57, true);
+        CHECK(closing.find("echo '2518 57 close' > \"$d/raise.req\"") != std::string::npos);
+        CHECK(closing.find("/usr/bin/open -W -g '/usr/local/hermit/libexec/hmt-raise.app'") != std::string::npos);
+        CHECK(c.find(" close'") == std::string::npos);
+        // The close request runs through the same queue and answers as a raise; only "ok" means closed.
+        CHECK(!(RaiseRequest{"com.apple.Terminal", 2518, 57, true} == RaiseRequest{"com.apple.Terminal", 2518, 57}));
     }
     const auto clicks = synchronized_input_batches({"Mold-position", "Mclick-position", "Eleft-down", "Eleft-up", "Eright-down", "Eright-up"});
     CHECK(clicks.size() == 4 && clicks[0] == "click-position,left-down");

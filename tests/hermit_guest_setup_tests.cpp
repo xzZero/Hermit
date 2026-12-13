@@ -81,6 +81,9 @@ int main() {
     // Stacked windows: hmt-raise's script, built into /usr/local/hermit/libexec/hmt-raise.app.
     CHECK(in.find("hermit_payload_raise() {\ncat <<'HERMIT_PAYLOAD_END'\n// hmt-raise:") != std::string::npos);
     CHECK(in.find(files->setup) > in.find("hermit_payload_raise() {"));
+    // L-604: "<pid> <wid> close" presses that window's close button (AXCloseButton, AXPress).
+    CHECK(files->raise.find("=== 'close'") != std::string::npos);
+    CHECK(files->raise.find("$('AXCloseButton')") != std::string::npos && files->raise.find("$('AXPress')") != std::string::npos);
     CHECK(in.find(files->setup) != std::string::npos && in.find(files->setup) > in.find("hermit_payload_plist() {"));
     CHECK(guest_setup_stdin(*files, {}, false, kToken, 17521, "v").rfind("HERMIT_SHARES=''\nHERMIT_APPEND_PATH='false'\n", 0) == 0);
 
