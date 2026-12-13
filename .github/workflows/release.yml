@@ -242,9 +242,16 @@ jobs:
           [[ "$hex" =~ ^[0-9a-f]{64}$ ]] || { echo "packaging/release-signing-key.txt holds no public key"; exit 1; }
           d=$(mktemp -d)
           trap 'rm -rf "$d"' EXIT
+          # The secret as pasted (v0.3.2's sign job: "Could not read private key"): CRs, padding and
+          # blank lines go; a value with no BEGIN line is base64 of the whole PEM. Never printed.
+          printf '%s\n' "$HERMIT_RELEASE_SIGNING_KEY" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d' > "$d/key.pem"
+          if ! grep -q -- '-----BEGIN' "$d/key.pem"; then
+            tr -d '[:space:]' < "$d/key.pem" | base64 -d 2>/dev/null | tr -d '\r' > "$d/key.dec" || true
+            mv "$d/key.dec" "$d/key.pem"
+          fi
+          openssl pkey -in "$d/key.pem" -noout 2>/dev/null || { echo "HERMIT_RELEASE_SIGNING_KEY is not a valid PEM private key"; exit 1; }
           sums="SHA256SUMS-$V.txt"
           gh release download "v$V" -R "$GITHUB_REPOSITORY" -p "$sums" -D "$d"
-          printf '%s\n' "$HERMIT_RELEASE_SIGNING_KEY" > "$d/key.pem"
           openssl pkeyutl -sign -rawin -inkey "$d/key.pem" -in "$d/$sums" -out "$d/sig.bin"
           rm -f "$d/key.pem"
           # The signature must verify with the public key hermitd embeds (a wrong secret fails here).
