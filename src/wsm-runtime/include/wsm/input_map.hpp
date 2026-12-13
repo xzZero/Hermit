@@ -213,7 +213,8 @@ public:
 
     // held(vk): is this Windows key down now (GetAsyncKeyState in the runtime). altgr: the
     // character the Windows layout types for this key with AltGr (altgr_char), 0 for none.
-    std::vector<QKey> key(uint32_t vk, bool down, const std::function<bool(uint32_t)>& held, wchar_t altgr = 0) {
+    std::vector<QKey> key(uint32_t vk, bool down, const std::function<bool(uint32_t)>& held, wchar_t altgr = 0, bool dead = false) {
+        (void)dead;   // L-602: dead keys, not handled yet
         // L-602: an AltGr character goes as the U.S. key that types it (macOS's U.S. input
         // source, as the other keys assume), once per press: Option+key would type macOS's own
         // Option character (oe for AltGr+Q on German, not @). Only while Right Alt sends Option.

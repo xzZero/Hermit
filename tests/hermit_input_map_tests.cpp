@@ -265,21 +265,82 @@ static int altgr_text() {
         CHECK(events(km.key('8', true, held, L'{')) == "-alt_r +bracket_left -bracket_left +alt_r");   // Shift already down
         CHECK(events(km.key('8', false, held)).empty());
         lshift = false;
-        // Not ASCII (AltGr+E is the euro sign) or no AltGr character (U.S. layout): Option plus the key.
-        CHECK(events(km.key('E', true, held, L'\x20AC')) == "+e");
-        CHECK(events(km.key('E', false, held)) == "-e");
+        // L-602: not ASCII (AltGr+E is the euro sign): Option + its 4 hex digits (macOS's Unicode
+        // Hex Input source). No AltGr character (U.S. layout): Option plus the key.
+        CHECK(events(km.key('E', true, held, L'\x20AC')) == "-alt_r +alt +2 -2 +0 -0 +a -a +c -c -alt +alt_r");
+        CHECK(events(km.key('E', false, held)).empty());
         CHECK(events(km.key('Q', true, held)) == "+q");
         CHECK(events(km.key('Q', false, held)) == "-q");
         km.key('Q', true, held, L'@');
         km.reset();   // focus lost: the next press types again
         CHECK(events(km.key('Q', true, held, L'@')) == "-alt_r +shift +2 -2 -shift +alt_r");
         ralt = false;   // Right Alt not held: never text
-        CHECK(events(km.key('W', true, held, L'@')) == "+w");
+        CHECK(events(km.key('W', true, held, L'w')) == "+w");   // its plain character: the key itself
         ralt = true;
     }
     KeyMapper cmd;   // Right Alt set to Command: AltGr+Q stays Command+Q
     cmd.map.keys[5] = MacKey::Command;
     CHECK(events(cmd.key('Q', true, held, L'@')) == "+q");
+    return 0;
+}
+
+// L-602: the character the Windows layout types goes to macOS (Unicode Hex Input source): as the
+// U.S. key when it is ASCII and the key's own U.S. character differs, else as Option + 4 hex digits.
+// Dead keys wait for the next key and combine with it as Windows does.
+static int layout_text() {
+    std::set<uint32_t> down;
+    const auto held = [&](uint32_t vk) { return down.count(vk) != 0; };
+    KeyMapper km;
+    CHECK(events(km.key('A', true, held, L'a')) == "+a");                 // same as the U.S. key: unchanged
+    CHECK(events(km.key('A', false, held, L'a')) == "-a");
+    CHECK(events(km.key('Z', true, held, L'z')) == "+z");                 // German Z: the Windows key's letter
+    CHECK(events(km.key('Z', false, held)) == "-z");
+    CHECK(events(km.key(VK_OEM_MINUS, true, held, L'-')) == "+minus");    // same character: macOS repeats it
+    CHECK(events(km.key(VK_OEM_MINUS, false, held)) == "-minus");
+    down = {VK_LSHIFT};
+    CHECK(events(km.key('7', true, held, L'/')) == "-shift +slash -slash +shift");   // German Shift+7
+    CHECK(events(km.key('7', false, held)).empty());
+    CHECK(events(km.key(VK_OEM_3, true, held, L'\x00D6')) == "-shift +alt +0 -0 +0 -0 +d -d +6 -6 -alt +shift");   // O umlaut
+    CHECK(events(km.key(VK_OEM_3, false, held)).empty());
+    down = {};
+    CHECK(events(km.key(VK_OEM_3, true, held, L'\x00F6')) == "+alt +0 -0 +0 -0 +f -f +6 -6 -alt");
+    CHECK(events(km.key(VK_OEM_3, true, held, L'\x00F6')).empty());     // auto-repeat: one character
+    CHECK(events(km.key(VK_OEM_3, false, held)).empty());
+    // Dead keys: acute then e is e-acute; then space is the accent itself; ^ then q is both.
+    CHECK(events(km.key(VK_OEM_6, true, held, L'\x00B4', true)).empty());
+    CHECK(events(km.key(VK_OEM_6, false, held)).empty());
+    CHECK(events(km.key('E', true, held, L'e')) == "+alt +0 -0 +0 -0 +e -e +9 -9 -alt");
+    CHECK(events(km.key('E', false, held)).empty());
+    CHECK(events(km.key(VK_OEM_6, true, held, L'\x00B4', true)).empty());
+    CHECK(events(km.key(VK_SPACE, true, held, L' ')) == "+alt +0 -0 +0 -0 +b -b +4 -4 -alt");
+    CHECK(events(km.key(VK_SPACE, false, held)).empty());
+    CHECK(events(km.key(VK_OEM_5, true, held, L'^', true)).empty());
+    CHECK(events(km.key('Q', true, held, L'q')) == "+shift +6 -6 -shift +q -q");
+    CHECK(events(km.key('Q', false, held)).empty());
+    down = {VK_LSHIFT};                                                    // dead acute then Shift+A
+    CHECK(events(km.key(VK_OEM_6, true, held, L'\x00B4', true)).empty());
+    CHECK(events(km.key('A', true, held, L'A')) == "-shift +alt +0 -0 +0 -0 +c -c +1 -1 -alt +shift");
+    CHECK(events(km.key('A', false, held)).empty());
+    down = {};
+    CHECK(events(km.key(VK_OEM_6, true, held, L'\x00B4', true)).empty());   // a key without text drops it
+    CHECK(events(km.key(VK_LEFT, true, held)) == "+left");
+    CHECK(events(km.key(VK_LEFT, false, held)) == "-left");
+    CHECK(events(km.key('E', true, held, L'e')) == "+e");
+    CHECK(events(km.key('E', false, held)) == "-e");
+    // Shortcuts keep the key: Ctrl (Command), the Windows key (Control) or Left Alt (Option) held.
+    for (uint32_t m : {static_cast<uint32_t>(VK_LCONTROL), static_cast<uint32_t>(VK_LWIN), static_cast<uint32_t>(VK_LMENU)}) {
+        down = {m};
+        CHECK(events(km.key(VK_OEM_3, true, held, L'\x00F6')) == "+grave_accent");
+        CHECK(events(km.key(VK_OEM_3, false, held)) == "-grave_accent");
+    }
+    down = {};
+    CHECK(events(km.key(VK_NUMPAD5, true, held, L'5')) == "+kp_5");      // the keypad stays the keypad
+    CHECK(events(km.key(VK_NUMPAD5, false, held)) == "-kp_5");
+    CHECK(events(km.key(VK_OEM_3, true, held, L'\x00F6')) == "+alt +0 -0 +0 -0 +f -f +6 -6 -alt");
+    km.reset();                                                            // focus lost mid-press
+    CHECK(events(km.key(VK_OEM_6, true, held, L'\x00B4', true)).empty());
+    km.reset();                                                            // and a pending dead key is gone
+    CHECK(events(km.key('E', true, held, L'e')) == "+e");
     return 0;
 }
 
@@ -323,6 +384,7 @@ int main() {
     if (overrides()) return 1;
     if (translate()) return 1;
     if (altgr_text()) return 1;
+    if (layout_text()) return 1;
     if (setup_path_fixed()) return 1;
     std::cout << "hermit_input_map_tests passed\n";
     return 0;
