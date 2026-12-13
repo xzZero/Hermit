@@ -342,6 +342,10 @@ add_executable(hermit_app_quit_tests hermit_app_quit_tests.cpp)
 target_link_libraries(hermit_app_quit_tests PRIVATE wsm-appman)
 add_test(NAME hermit_app_quit_tests COMMAND hermit_app_quit_tests)
 
+add_executable(hermit_background_work_tests hermit_background_work_tests.cpp)
+target_link_libraries(hermit_background_work_tests PRIVATE wsm-appman)
+add_test(NAME hermit_background_work_tests COMMAND hermit_background_work_tests)
+
 # Built with the same manifest as Hermit's programs (UTF-8 code page, long paths).
 add_executable(hermit_utf8_paths_tests hermit_utf8_paths_tests.cpp "${PROJECT_SOURCE_DIR}/src/wsm-runtime/hermit.manifest")
 target_link_libraries(hermit_utf8_paths_tests PRIVATE wsm-core)

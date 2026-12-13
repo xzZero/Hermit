@@ -24,7 +24,7 @@ while IFS=$'\t' read -r mode input expected; do
     case $mode in ''|'#'*) continue ;; esac
     count=$((count + 1))
     if got=$(sh "$tool" "-$mode" "$input" 2>/tmp/hmtpath-err.$$); then :; else got='!'
-        grep -qF "hmtpath: $input is not shared with macOS; add it in Hermit Settings > Sharing" /tmp/hmtpath-err.$$ ||
+        grep -qF "hmtpath: $input is not shared with macOS; add it in Hermit Settings > Storage > Shared folders" /tmp/hmtpath-err.$$ ||
             { echo "FAIL -$mode [$input]: wrong error text: $(cat /tmp/hmtpath-err.$$)"; fail=1; }
     fi
     [ "$got" = "$expected" ] || { echo "FAIL -$mode [$input] expected [$expected] got [$got]"; fail=1; }

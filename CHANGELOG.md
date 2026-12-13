@@ -4,6 +4,12 @@
 
 User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
 
+### Build
+
+- `qemu-usbdk-backend.patch` has neutral wording in its one code comment. The QEMU built with it
+  is bit-identical to the 0.3.0 pin (two runner builds); only the patch's SHA-256 in
+  `packaging/qemu-manifest.json` and the GPL source bundle change.
+
 ### Fixes
 
 - Typing now reaches the Mac window that is in front on Windows when the app's windows are stacked

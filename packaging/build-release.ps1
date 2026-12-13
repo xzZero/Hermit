@@ -86,7 +86,9 @@ $otherCpus = @('edk2-aarch64-*', 'edk2-riscv64-*', 'edk2-loongarch64-*', 'hexago
                'ast27x0_bootrom.bin', 'QEMU,*.bin', 'vof*.bin', 'pnv-pnor.bin', 'qemu_vga.ndrv', 'dtb')
 $devTools  = @('qemu-system-x86_64w.exe', 'qemu-io.exe', 'qemu-nbd.exe', 'qemu-storage-daemon.exe', 'qemu-edid.exe',
                'elf2dmp.exe', '*.exe.debug-orig', '*.pdb', '*.log', '*.jsonl')
-Copy-Dir $qemu "$stage\runtime\reims-ctl\qemu\current" ($otherCpus + $devTools + @('SHA256SUMS')) @('include', 'stripped')
+# Only bin\ and share\, as qemu-manifest.json pins them: a fresh build/qemu-reims also holds the
+# install's lib\ (libfdt.a, pkgconfig) and include\, which are build outputs, not runtime files.
+foreach ($d in 'bin', 'share') { Copy-Dir (Join-Path $qemu $d) "$stage\runtime\reims-ctl\qemu\current\$d" ($otherCpus + $devTools) }
 # Ship gate, whole set (security review L1): every other staged QEMU file (helpers, DLLs, firmware)
 # is the pinned runner build, checked before llvm-strip changes the .exe files.
 # qemu-system-x86_64.exe is gated after the strip, below.

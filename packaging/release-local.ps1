@@ -28,7 +28,7 @@
 # -DryRun runs every check (export, version, WebView2, configure, build, ctest, QEMU, reims, Inno
 # Setup) and stops before packaging. Builds run at below-normal priority.
 # Run it from cmd or Windows PowerShell 5.1, not pwsh (release.yml's PSModulePath note):
-#   powershell -NoProfile -ExecutionPolicy Bypass -File packaging\release-local.ps1 -Version 0.1.0-alpha.2 -OutDir H:\Hermit-release\0.1.0-alpha.2-build -QemuArtifact H:\Hermit-artifacts\48134125829\qemu-reims-b9d03e5ea13c40da89cf3070835a544d74c55877 > H:\Hermit-release\0.1.0-alpha.2-build.log 2>&1
+#   powershell -NoProfile -ExecutionPolicy Bypass -File packaging\release-local.ps1 -Version 0.1.0-alpha.2 -OutDir H:\Hermit-release\0.1.0-alpha.2-build -QemuArtifact H:\Hermit-artifacts\48134125829\qemu-reims-b9d03e5ea13c40da89cf3070835a544d74c55877 -InnoInstaller <downloaded innosetup-6.7.1.exe> -GplCache <GPL source cache folder> > H:\Hermit-release\0.1.0-alpha.2-build.log 2>&1
 # With a local pin, -QemuDir <staged local QEMU folder> instead of -QemuArtifact.
 param(
     [Parameter(Mandatory = $true)][string]$Version,
@@ -38,10 +38,10 @@ param(
     [string]$QemuDir,
     [string]$ReimsSource = 'H:\software\WSM',
     [string]$InnoDir = 'H:\Tools\InnoSetup6.7.1',
-    [string]$InnoInstaller = 'H:\Hermit-release\downloads\innosetup\innosetup-6.7.1.exe',
+    [string]$InnoInstaller,
     [string]$Strip = 'H:\Tools\msys64\clang64\bin\llvm-strip.exe',
     [string]$Bash = 'F:\Program Files\Git\bin\bash.exe',
-    [string]$GplCache = 'H:\Hermit-release\gpl-sources-cache',
+    [string]$GplCache,
     [int]$Jobs = [Math]::Max(1, [int]([Environment]::ProcessorCount / 2)),
     [switch]$DryRun
 )
@@ -49,6 +49,11 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 # Child processes (MSBuild, ctest, ISCC) inherit the below-normal class.
 [Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'BelowNormal'
+
+# No machine-specific default: checked before anything is written. -GplCache is created if missing.
+if (-not $InnoInstaller) { throw '-InnoInstaller is required: the downloaded Inno Setup installer (INNO_SETUP_URL below), checked against its pinned SHA-256' }
+if (-not (Test-Path -LiteralPath $InnoInstaller -PathType Leaf)) { throw "-InnoInstaller $InnoInstaller does not exist" }
+if (-not $GplCache) { throw '-GplCache is required: a folder outside every checkout that keeps the downloaded GPL source archives between releases' }
 
 # Pinned inputs. release-drift-tests.ps1 checks the first three against release.yml's env.
 # INNO_SETUP_URL: where -InnoInstaller came from.
@@ -165,10 +170,9 @@ foreach ($rel in $ReimsFiles.Keys) {
 }
 
 # Deviation: the pinned per-user copy in -InnoDir instead of a silent install. The installer it
-# came from is checked too while it is still kept.
+# came from (-InnoInstaller) is checked too.
 Step 'Install Inno Setup (pinned)'
-if (Test-Path -LiteralPath $InnoInstaller) { Assert-Sha256 $InnoInstaller $InnoSetupSha256 }
-else { Write-Warning "Inno Setup installer $InnoInstaller is gone; relying on the ISCC.exe pins ($InnoSetupUrl)" }
+Assert-Sha256 $InnoInstaller $InnoSetupSha256
 foreach ($n in $InnoFiles.Keys) { Assert-Sha256 (Join-Path $InnoDir $n) $InnoFiles[$n] }
 $iscc = Join-Path $InnoDir 'ISCC.exe'
 

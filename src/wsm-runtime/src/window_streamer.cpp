@@ -410,9 +410,9 @@ void WindowStreamer::set_guest_clipboard(const std::string& text) {
         if (text == last_clip_) return;                            // came from the guest
         last_clip_ = text;
     }
-    std::thread([this, text] {
+    bg_.run([this, text] {
         quick("printf %s '" + b64_encode(text) + "' | base64 -D | LANG=en_US.UTF-8 pbcopy", nullptr, 15000);
-    }).detach();
+    });
 }
 
 bool WindowStreamer::launch_app(const std::string& app, std::string& err) {
@@ -448,7 +448,7 @@ bool WindowStreamer::launch_app(const std::string& app, std::string& err) {
         // P5 W4 (L-20): no window 45 s after the request, open it once more. "open" on an app that
         // still runs only activates it, so a slow app is not started twice. The list watcher drops
         // the pending entry when a window shows; a newer request for the app replaces it.
-        std::thread([this, app, asked_ms] {
+        bg_.run([this, app, asked_ms] {
             while (running_.load() && !should_relaunch(asked_ms, now_ms(), false, 0)) Sleep(1000);
             bool has_window;
             {
@@ -459,7 +459,7 @@ bool WindowStreamer::launch_app(const std::string& app, std::string& err) {
             if (!running_.load() || !should_relaunch(asked_ms, now_ms(), has_window, 0)) return;
             stream_log(root_) << "relaunch " << app << ": no window after 45 s\n";
             quick(gui_open_command(app), nullptr, 30000);
-        }).detach();
+        });
     }
     return true;
 }
@@ -482,7 +482,7 @@ void WindowStreamer::set_share(const std::string& url, bool on) {
         share_url_ = url;
         share_on_ = on;
     }
-    if (watching_.load()) std::thread([this] { mount_share(); }).detach();
+    if (watching_.load()) bg_.run([this] { mount_share(); });
 }
 
 namespace {
@@ -525,7 +525,7 @@ void WindowStreamer::open_dropped_files(uint64_t host_window_id, const std::vect
     { std::lock_guard<std::mutex> lk(share_mu_); share_on = share_on_ && !share_url_.empty(); }
     const std::string bundle = g.bundle;
     std::vector<std::wstring> list = paths;
-    std::thread([this, bundle, list, share_on] {
+    bg_.run([this, bundle, list, share_on] {
         if (share_on) mount_share();
         std::string args;
         for (const auto& w : list) {
@@ -542,7 +542,7 @@ void WindowStreamer::open_dropped_files(uint64_t host_window_id, const std::vect
             args += " " + dq_home(plan->open_path);
         }
         if (!args.empty()) quick(drop_open_command(bundle, args), nullptr, 20000);
-    }).detach();
+    });
 }
 
 namespace {
@@ -704,7 +704,7 @@ void WindowStreamer::tune_simulators() {
     const int64_t now = now_ms();
     if (now - sim_tune_ms_.load() < 20000) return;
     sim_tune_ms_.store(now);
-    std::thread([this] {
+    bg_.run([this] {
         const std::string cache = guest_cache();
         if (!copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-sim-tune.sh", cache + "/wsm-sim-tune.sh")) return;
         for (int round = 0; round < 30; ++round) {
@@ -714,7 +714,7 @@ void WindowStreamer::tune_simulators() {
             guest_exec("zsh ~/" + cache + "/wsm-sim-tune.sh", &out, 120000);
             if (out.find("BOOTING") == std::string::npos) return;
         }
-    }).detach();
+    });
 }
 
 void WindowStreamer::prewarm_apps() {
@@ -734,7 +734,7 @@ void WindowStreamer::prewarm_apps() {
     // never spawn a hidden instance that can race with a user click and mask its window.
     std::string list;
     for (auto& id : ids) list += " " + id;
-    std::thread([this, list] {
+    bg_.run([this, list] {
         for (int i = 0; i < 15 && running_.load(); ++i) Sleep(1000);
         wait_for_quiet_guest("prewarm");
         if (!running_.load() || !watching_.load()) return;
@@ -742,7 +742,7 @@ void WindowStreamer::prewarm_apps() {
               "p=$(osascript -l JavaScript -e \"ObjC.import('AppKit'); $.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier('$id').path.js\" 2>/dev/null); "
               "[[ -n $p && -d \"$p/Contents/MacOS\" ]] && taskpolicy -b find \"$p/Contents/MacOS\" -maxdepth 1 -type f -size -96M -exec cat {} + >/dev/null 2>&1; "
               "done ) </dev/null &>/dev/null & )", nullptr, 15000);
-    }).detach();
+    });
 }
 
 void WindowStreamer::wait_for_quiet_guest(const char* job) {
@@ -929,7 +929,7 @@ void WindowStreamer::watch_loop() {
                         screen_w_ = w; screen_h_ = h;
                     }
                     if (!watching_.exchange(true)) {
-                        std::thread([this] {
+                        bg_.run([this] {
                             // The first SSH response can arrive before Setup Assistant closes.
                             // Avoid prewarming an app or cleaning up while its overlay is active.
                             while (running_.load() && (!setup_detection_known_.load() || setup_active_.load())) Sleep(500);
@@ -953,7 +953,7 @@ void WindowStreamer::watch_loop() {
                                 // After the first app launch has had the disk to itself, one
                                 // after another, each on a quiet guest (P5 W3, L-20): the 17 GB
                                 // leftover cleanup (from 25 s), then the system icons (from 60 s).
-                                std::thread([this, trc] {
+                                bg_.run([this, trc] {
                                     const int64_t t0 = now_ms();
                                     for (int i = 0; i < 25 && running_.load(); ++i) Sleep(1000);
                                     if (trc == 0) {
@@ -963,9 +963,9 @@ void WindowStreamer::watch_loop() {
                                     while (running_.load() && now_ms() - t0 < 60000) Sleep(1000);
                                     wait_for_quiet_guest("system icons");
                                     if (running_.load() && watching_.load()) fetch_system_icons();
-                                }).detach();
+                                });
                             }
-                        }).detach();
+                        });
                     }
                 } else if (line.rfind("C ", 0) == 0) {
                     std::string text = b64_decode(line.substr(2));
@@ -1171,7 +1171,7 @@ void WindowStreamer::apply_window_list(const std::string& list) {
                 uint32_t pid = it->first;
                 // AppleScript quit only, never a kill (TD-25, L-117); its own SSH session, so a
                 // pending consent prompt in macOS does not hold up the shared shell.
-                std::thread([this, pid, bundle = quit_bundle_[pid]] { request_quit(pid, bundle); }).detach();
+                bg_.run([this, pid, bundle = quit_bundle_[pid]] { request_quit(pid, bundle); });
                 pid_offset_.erase(pid);
                 quit_bundle_.erase(pid);
                 it = pid_empty_since_.erase(it);
@@ -1296,7 +1296,7 @@ void WindowStreamer::sync_host_window(GuestWin& g) {
         std::error_code exists_ec;
         if (!bundle.empty() && bundle.find('"') == std::string::npos && std::filesystem::exists(launcher_path, exists_ec))
             relaunch = "\"" + launcher + "\" \"" + bundle + "\"";
-        std::thread([this, id, bundle, icon, relaunch, owner] {
+        bg_.run([this, id, bundle, icon, relaunch, owner] {
             const bool have_icon = std::filesystem::exists(icon);
             for (int i = 0; i < 100; ++i) {   // up to 5 s: a busy compositor makes it late
                 Sleep(50);
@@ -1304,7 +1304,7 @@ void WindowStreamer::sync_host_window(GuestWin& g) {
                                                     have_icon ? icon : "", have_icon ? relaunch : "",
                                                     owner.empty() ? bundle : owner)) break;
             }
-        }).detach();
+        });
     }
 }
 
@@ -1360,7 +1360,7 @@ void WindowStreamer::request_raise(const std::string& bundle, uint32_t pid, uint
         std::lock_guard<std::mutex> lk(raise_mu_);
         if (!raise_q_.request({bundle, pid, wid})) return;
     }
-    std::thread([this] {
+    bg_.run([this] {
         for (;;) {
             std::optional<RaiseRequest> next;
             bool due = false;
@@ -1373,7 +1373,7 @@ void WindowStreamer::request_raise(const std::string& bundle, uint32_t pid, uint
             if (next->wid && due && raise_window(*next)) continue;   // raised: no `open -b`
             quick(gui_open_command(next->bundle), nullptr, 15000);
         }
-    }).detach();
+    });
 }
 
 // hmt-raise: true when it raised the window. Otherwise the caller raises the app as before; each
@@ -2569,7 +2569,7 @@ bool WindowStreamer::on_window_action(const proto::WindowActionEvent& ev) {
             [&](int px, int py) { return hit_caption(host_id, px - g.x, py - g.y) == 2; });   // HTCAPTION
         if (title) stream_log(root_) << "close " << g.wid << ": raise by its title at " << title->first << "," << title->second << "\n";
         else stream_log(root_) << "close " << g.wid << ": no visible title spot, raise the app (open -b)\n";
-        std::thread([this, bundle = g.bundle, wid = g.wid, seen = g.buttons_seen, geo, x, y, click, title] {
+        bg_.run([this, bundle = g.bundle, wid = g.wid, seen = g.buttons_seen, geo, x, y, click, title] {
             if (title) click(title->first, title->second);
             else quick(gui_open_command(bundle), nullptr, 15000);
             if (seen) { Sleep(300); click(x, y); return; }
@@ -2589,7 +2589,7 @@ bool WindowStreamer::on_window_action(const proto::WindowActionEvent& ev) {
                 break;
             }
             click(cx, cy);
-        }).detach();
+        });
     }
     return true;
 }
@@ -2633,7 +2633,7 @@ void WindowStreamer::request_place(const Place& p) {
         if (place_busy_) return;
         place_busy_ = true;
     }
-    std::thread([this] {
+    bg_.run([this] {
         for (;;) {
             // Windows sends a few sizes in a row (Snap animates): act on the last one.
             Sleep(150);
@@ -2646,7 +2646,7 @@ void WindowStreamer::request_place(const Place& p) {
             }
             drag_place(next);
         }
-    }).detach();
+    });
 }
 
 void WindowStreamer::drag_place(const Place& p) {
@@ -2866,7 +2866,7 @@ void WindowStreamer::leave_native_fullscreen() {
         if (tries >= 3 || now_ms() - last < 6000) continue;
         last = now_ms(); ++tries;
         const uint64_t id = kIdBase | wid;
-        std::thread([this, id] {
+        bg_.run([this, id] {
             // Control+Command+F: the app is frontmost in its full-screen Space.
             queue_events("E{\"type\":\"key\",\"data\":{\"down\":true,\"key\":{\"type\":\"qcode\",\"data\":\"ctrl\"}}}");
             queue_events("E{\"type\":\"key\",\"data\":{\"down\":true,\"key\":{\"type\":\"qcode\",\"data\":\"meta_l\"}}}");
@@ -2894,7 +2894,7 @@ void WindowStreamer::leave_native_fullscreen() {
                 if (g.x != last.x || g.y != last.y || g.w != last.w || g.h != last.h) { last = g; still_since = now_ms(); }
             }
             compositor_.set_fullscreen(id, true);
-        }).detach();
+        });
     }
 }
 
