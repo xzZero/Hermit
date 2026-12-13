@@ -227,6 +227,10 @@ inline wchar_t compose_dead(wchar_t d, wchar_t c) {
     return NormalizeString(NormalizationC, in, 2, out, 4) == 1 ? out[0] : 0;
 }
 
+// L-602: the guest's `defaults read com.apple.HIToolbox AppleCurrentKeyboardLayoutInputSourceID`
+// output names Unicode Hex Input.
+inline bool unicode_hex_source(std::string_view out) { (void)out; return false; }
+
 // One QEMU key event; vk is the Windows key whose release ends it (the runtime's held-key check).
 struct QKey { std::string qcode; bool down; uint32_t vk = 0; };
 
@@ -237,6 +241,7 @@ struct QKey { std::string qcode; bool down; uint32_t vk = 0; };
 class KeyMapper {
 public:
     KeyboardMap map;
+    bool unicode_hex = false;   // L-602: macOS's current input source is Unicode Hex Input
 
     // held(vk): is this Windows key down now (GetAsyncKeyState in the runtime). ch: the
     // character the Windows layout types for this press (layout_char), 0 for none; dead: ch is

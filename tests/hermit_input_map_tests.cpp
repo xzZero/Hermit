@@ -265,10 +265,10 @@ static int altgr_text() {
         CHECK(events(km.key('8', true, held, L'{')) == "-alt_r +bracket_left -bracket_left +alt_r");   // Shift already down
         CHECK(events(km.key('8', false, held)).empty());
         lshift = false;
-        // L-602: not ASCII (AltGr+E is the euro sign): Option + its 4 hex digits (macOS's Unicode
-        // Hex Input source). No AltGr character (U.S. layout): Option plus the key.
-        CHECK(events(km.key('E', true, held, L'\x20AC')) == "-alt_r +alt +2 -2 +0 -0 +a -a +c -c -alt +alt_r");
-        CHECK(events(km.key('E', false, held)).empty());
+        // Not ASCII (AltGr+E is the euro sign) while macOS uses the U.S. source, or no AltGr
+        // character (U.S. layout): Option plus the key.
+        CHECK(events(km.key('E', true, held, L'\x20AC')) == "+e");
+        CHECK(events(km.key('E', false, held)) == "-e");
         CHECK(events(km.key('Q', true, held)) == "+q");
         CHECK(events(km.key('Q', false, held)) == "-q");
         km.key('Q', true, held, L'@');
@@ -290,7 +290,26 @@ static int altgr_text() {
 static int layout_text() {
     std::set<uint32_t> down;
     const auto held = [&](uint32_t vk) { return down.count(vk) != 0; };
+    // Only while macOS's current input source is Unicode Hex Input (read from the guest): with the
+    // U.S. source (the default) everything stays as before, AltGr ASCII characters included.
+    CHECK(unicode_hex_source("com.apple.keylayout.UnicodeHexInput\n"));
+    CHECK(unicode_hex_source("com.apple.keylayout.UnicodeHexInput"));
+    CHECK(!unicode_hex_source("com.apple.keylayout.US\n") && !unicode_hex_source("") &&
+          !unicode_hex_source("com.apple.keylayout.UnicodeHexInputX"));
+    KeyMapper us;
+    CHECK(!us.unicode_hex);
+    CHECK(events(us.key(VK_OEM_3, true, held, L'\x00F6')) == "+grave_accent");
+    CHECK(events(us.key(VK_OEM_3, false, held)) == "-grave_accent");
+    CHECK(events(us.key(VK_OEM_6, true, held, L'\x00B4', true)) == "+bracket_right");   // dead key: as before
+    CHECK(events(us.key(VK_OEM_6, false, held)) == "-bracket_right");
+    CHECK(events(us.key('E', true, held, L'e')) == "+e");
+    CHECK(events(us.key('E', false, held)) == "-e");
+    down = {VK_LSHIFT};
+    CHECK(events(us.key('7', true, held, L'/')) == "+7");
+    CHECK(events(us.key('7', false, held)) == "-7");
+    down = {};
     KeyMapper km;
+    km.unicode_hex = true;
     CHECK(events(km.key('A', true, held, L'a')) == "+a");                 // same as the U.S. key: unchanged
     CHECK(events(km.key('A', false, held, L'a')) == "-a");
     CHECK(events(km.key('Z', true, held, L'z')) == "+z");                 // German Z: the Windows key's letter
@@ -345,6 +364,11 @@ static int layout_text() {
     CHECK(events(km.key(VK_OEM_6, true, held, L'\x00B4', true)).empty());
     km.reset();                                                            // and a pending dead key is gone
     CHECK(events(km.key('E', true, held, L'e')) == "+e");
+    CHECK(events(km.key('E', false, held)) == "-e");
+    down = {VK_RMENU};                                                     // AltGr+E: the euro sign
+    CHECK(events(km.key('E', true, held, L'\x20AC')) == "-alt_r +alt +2 -2 +0 -0 +a -a +c -c -alt +alt_r");
+    CHECK(events(km.key('E', false, held)).empty());
+    down = {};
     return 0;
 }
 
