@@ -931,6 +931,49 @@ static int run(const std::filesystem::path& root_path, const std::filesystem::pa
         CHECK(text == "[keyboard]\npreset = mac-style\ntranslateShortcuts = true\n[input]\nscrollDirection = windows\n");
         ctx.apply_scroll = nullptr;
     }
+    {   // 0.3.2 (L-4.1/L-9.1): [user] passwordlessSudo, on by default. Off only once Hermit's own
+        // privileged login works ("needs one repair" before); applied in macOS first, then saved.
+        const auto profile = root_path / "sudoprofile";
+        fs::create_directories(profile);
+        _putenv_s("USERPROFILE", profile.string().c_str());
+        std::ofstream(profile / ".hermitconfig", std::ios::binary | std::ios::trunc) << "[user]\ndefault = wsm\n";
+        const auto marker = wsm::runtime::privileged_login_marker(root);
+        std::error_code ec;
+        fs::remove(marker, ec);
+        std::vector<bool> applied;
+        int apply_rc = 1;
+        ctx.apply_wsm_sudo = [&](bool on) { applied.push_back(on); return apply_rc; };
+        auto post = [&](const std::string& body) { return router.dispatch(req("POST", "/api/settings/hermitconfig", with(H, json_ct), body)); };
+        auto get = [&] { return nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/hermitconfig", H)).body); };
+        const auto text = [&] {
+            std::ifstream in(profile / ".hermitconfig", std::ios::binary);
+            return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        };
+        auto g = get();
+        CHECK(g.at("values").at("user.passwordlessSudo") == true && g.at("applies").at("user.passwordlessSudo") == "now");
+        CHECK(g.at("privileged_login") == false);
+        auto refused = post(R"({"key":"user.passwordlessSudo","value":false})");
+        CHECK(refused.status == 409 && nlohmann::json::parse(refused.body).at("error").get<std::string>().find("repair") != std::string::npos);
+        CHECK(applied.empty() && text() == "[user]\ndefault = wsm\n");
+        CHECK(post(R"({"key":"user.passwordlessSudo","value":true})").status == 200);   // on: always allowed
+        fs::create_directories(marker.parent_path());
+        std::ofstream(marker) << "_hermit\n";
+        CHECK(get().at("privileged_login") == true);
+        auto off = post(R"({"key":"user.passwordlessSudo","value":false})");
+        CHECK(off.status == 200 && nlohmann::json::parse(off.body).at("applies") == "now");
+        CHECK(applied == (std::vector<bool>{true, false}));
+        CHECK(get().at("values").at("user.passwordlessSudo") == false);
+        CHECK(text() == "[user]\ndefault = wsm\npasswordlessSudo = false\n");
+        apply_rc = -1;   // macOS refused: the file keeps the old value
+        CHECK(post(R"({"key":"user.passwordlessSudo","value":true})").status == 500);
+        CHECK(get().at("values").at("user.passwordlessSudo") == false);
+        apply_rc = 0;    // macOS not running: saved, applied at the next start
+        CHECK(post(R"({"key":"user.passwordlessSudo","value":true})").status == 200);
+        CHECK(get().at("values").at("user.passwordlessSudo") == true);
+        CHECK(post(R"({"key":"user.passwordlessSudo","value":"no"})").status == 400);
+        fs::remove(marker, ec);
+        ctx.apply_wsm_sudo = nullptr;
+    }
     {   // C0 (L-314): file access is read with a probe and only opened for the user, never set.
         std::vector<std::string> ran;
         int rc = -1;

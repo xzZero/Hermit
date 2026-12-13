@@ -171,6 +171,15 @@ int main() {
     CHECK(seen.find("arg:-T\n") != std::string::npos && seen.find("arg:BatchMode=yes\n") != std::string::npos);
     CHECK(seen.find("arg:--\narg:wsm@127.0.0.1\narg:/bin/sh -s\n--stdin--\n" + in + "--end--\n") != std::string::npos);
     CHECK(seen.find(kToken) > seen.find("--stdin--"));   // the fake logs argv first: the token is never in it
+    {   // 0.3.2: as root, over the login the caller names (Hermit's privileged login when ready).
+        fs::remove(log, ec);
+        wsm::runtime::GuestSsh r = g;
+        r.login = L"_hermit@127.0.0.1";
+        r.as_root = true;
+        CHECK(wsm::runtime::run_guest_setup(r, in) == 0);
+        CHECK(slurp(log).find("arg:--\narg:_hermit@127.0.0.1\narg:sudo -n /usr/bin/env HOME=/Users/wsm HERMIT_USER=wsm "
+                              "/bin/zsh -c '/bin/sh -s'\n--stdin--\n" + in + "--end--\n") != std::string::npos);
+    }
     _putenv_s("HERMIT_FAKE_SSH_RC", "3");
     CHECK(wsm::runtime::run_guest_setup(g, in) == 3);
     {   // run_guest_script: the same call, with each stdout line handed over without its CR.

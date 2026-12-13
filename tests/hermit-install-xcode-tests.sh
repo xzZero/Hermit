@@ -17,7 +17,7 @@ mkdir -p "$base/bin" "$base/Xcode.app/Contents/Developer/usr/bin" "$base/Xcode.a
 for t in sudo xcode-select dseditgroup lipo; do
     printf '#!/bin/sh\nprintf "%%s\\n" "%s $*" >> "$LOG"\n' "$t" > "$base/bin/$t"
 done
-printf '[ "$1" = -n ] && shift\nexec "$@"\n' >> "$base/bin/sudo"
+printf 'while :; do case $1 in -n|-H) shift ;; -u) shift 2 ;; *) break ;; esac; done\nexec "$@"\n' >> "$base/bin/sudo"
 printf 'echo "$LIPO_ARCHS"\n' >> "$base/bin/lipo"
 printf '#!/bin/sh\nprintf "%%s\\n" "xcodebuild $*" >> "$LOG"\n' > "$base/Xcode.app/Contents/Developer/usr/bin/xcodebuild"
 chmod +x "$base/bin/"* "$base/Xcode.app/Contents/Developer/usr/bin/xcodebuild"
@@ -49,6 +49,15 @@ check test "$(grep -c '^sudo .*-downloadPlatform' "$LOG")" = 0   # as the user, 
 
 run ios-no-consent "" 1 xcode_first_launch "$base/Xcode.app"
 check test "$(grep -c -- '-downloadPlatform\|-license' "$LOG")" = 0
+
+# 0.3.2: hermitd runs the install as root (its privileged login); the iOS platform still
+# downloads as the macOS user, and the licence steps run as root without sudo's help.
+printf '#!/bin/sh\necho 0\n' > "$base/bin/id"; chmod +x "$base/bin/id"
+run ios-as-root accept 1 xcode_first_launch "$base/Xcode.app"
+check grep -qx "sudo -n -u wsm -H $base/Xcode.app/Contents/Developer/usr/bin/xcodebuild -downloadPlatform iOS -architectureVariant universal" "$LOG"
+check grep -qx 'xcodebuild -downloadPlatform iOS -architectureVariant universal' "$LOG"
+check grep -qx 'xcodebuild -license accept' "$LOG"
+rm -f "$base/bin/id"
 
 # host_gone (P7-S1): the host's ssh timeout closes the script's stdout/stderr while ditto runs.
 # The next STAGE line must not kill the script (SIGPIPE) before Xcode's first-launch steps.
