@@ -215,6 +215,11 @@ target_link_libraries(hermit_wsmd_routes_tests PRIVATE wsm-appman)
 add_dependencies(hermit_wsmd_routes_tests fake_reims_ctl)
 add_test(NAME hermit_wsmd_routes_tests COMMAND hermit_wsmd_routes_tests $<TARGET_FILE:fake_reims_ctl>)
 
+# 0.3.2: the Xcode .xip check (setup wizard, Settings > Developer).
+add_executable(hermit_xcode_xip_tests hermit_xcode_xip_tests.cpp)
+target_link_libraries(hermit_xcode_xip_tests PRIVATE wsm-appman)
+add_test(NAME hermit_xcode_xip_tests COMMAND hermit_xcode_xip_tests)
+
 add_executable(fake_reims_ctl fake_reims_ctl.cpp)
 add_executable(hermit_reims_runner_tests hermit_reims_runner_tests.cpp)
 target_link_libraries(hermit_reims_runner_tests PRIVATE wsm-appman)
@@ -428,6 +433,8 @@ if(WSM_TEST_NODE)
         "${CMAKE_CURRENT_SOURCE_DIR}/js/settings_test.js" "${PROJECT_SOURCE_DIR}/src/wsm-manager/app.js")
     add_test(NAME hermit_manager_setup_access_js_tests COMMAND "${WSM_TEST_NODE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/js/setup_access_test.js" "${PROJECT_SOURCE_DIR}/src/wsm-manager/setup.js")
+    add_test(NAME hermit_manager_setup_xcode_js_tests COMMAND "${WSM_TEST_NODE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/js/setup_xcode_test.js" "${PROJECT_SOURCE_DIR}/src/wsm-manager/setup.js")
     # UI settings redesign (UI-3 to UI-6, UI-9); instances: P6 U2; settings_keyboard: KB-2
     foreach(_ui IN ITEMS settings_nav settings_sync settings_pages settings_keyboard instances)
         add_test(NAME hermit_manager_${_ui}_js_tests COMMAND "${WSM_TEST_NODE}"
