@@ -246,6 +246,8 @@ int main() {
     CHECK(cadence.wait_ms(key_a, 101) == 1);   // keyboard polled every 1 ms: 2 ms apart
     CHECK(cadence.wait_ms(key_a, 102) == 0);
     CHECK(cadence.wait_ms(key_a, 300) == 0); // normal typing never sleeps
+    // L-601: Menu goes as qcode compose, an E0 scancode (two HID queue entries).
+    CHECK(InputCadence::interval("{\"key\":{\"type\":\"qcode\",\"data\":\"compose\"}}") == 3);
     CHECK(cadence.wait_ms("{\"type\":\"abs\"}", 102) == 0);
     CHECK(cadence.wait_ms("{\"down\":true}", 102) == 0); // pointer independent of keyboard
     CHECK(InputCadence::interval("{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"left\"}}") == 3);

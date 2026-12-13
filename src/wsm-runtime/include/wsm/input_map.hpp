@@ -103,7 +103,7 @@ inline std::string vk_to_qcode(uint32_t vk) {
         case VK_VOLUME_MUTE: return "audiomute";       case VK_VOLUME_DOWN: return "volumedown";
         case VK_VOLUME_UP: return "volumeup";          case VK_MEDIA_PLAY_PAUSE: return "audioplay";
         case VK_MEDIA_NEXT_TRACK: return "audionext";  case VK_MEDIA_PREV_TRACK: return "audioprev";
-        case VK_APPS: return "menu";                   case VK_SNAPSHOT: return "print";
+        case VK_APPS: return "compose";                case VK_SNAPSHOT: return "print";   // L-601: Application key
         case VK_SCROLL: return "scroll_lock";          case VK_PAUSE: return "pause";
         case VK_NUMLOCK: return "num_lock";
         default: return {};
