@@ -386,7 +386,7 @@ int real_paths() {
 // L-113: a storage folder deeper than MAX_PATH. This test program has no longPathAware
 // manifest, as on a PC where the policy is off; the test reads through extended-length paths.
 int long_paths() {
-    const auto ext = [](const fs::path& p) { return fs::path(L"\\\\?\\" + p.wstring()); };
+    const auto ext = [](fs::path p) { return fs::path(L"\\\\?\\" + p.make_preferred().wstring()); };   // \\?\ takes no "/"
     Fixture f("long");
     fs::path picked = f.base;
     for (int i = 0; i < 5; ++i) picked /= "a-long-storage-folder-name-" + std::to_string(i) + std::string(30, 'y');
