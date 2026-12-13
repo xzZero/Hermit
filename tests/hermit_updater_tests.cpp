@@ -1,10 +1,19 @@
-// Updater (L-115): versions, the release list, skipped versions, the daily check, checksum
-// refusal and silence without network. GitHub is never contacted: the HTTP layer is faked.
+// Updater (L-115): versions, the release list, skipped versions, the daily check, the signed
+// checksum file, checksum refusal and silence without network. GitHub is never contacted: the
+// HTTP layer is faked, and signatures come from a throwaway key made here.
 #include "wsm/updater.hpp"
 
 #include <windows.h>
 #include <aclapi.h>
+#include <wincrypt.h>
 
+extern "C" {
+#include "tweetnacl.h"
+}
+
+#pragma comment(lib, "crypt32.lib")
+
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -26,13 +35,15 @@ namespace {
 const std::string kDl = "https://github.com/xzZero/Hermit/releases/download/";
 
 // One entry of GET /repos/xzZero/Hermit/releases.
-std::string release(const std::string& tag, bool prerelease = true, bool draft = false, bool assets = true) {
+std::string release(const std::string& tag, bool prerelease = true, bool draft = false, bool assets = true, bool sig = true) {
     const std::string v = tag.size() > 1 && tag[0] == 'v' ? tag.substr(1) : tag;
     std::string a;
     if (assets)
         a = R"({"name":"Hermit-)" + v + R"(-win64.zip","browser_download_url":")" + kDl + tag + "/Hermit-" + v + R"(-win64.zip"},)"
             R"({"name":"Hermit-Setup-)" + v + R"(.exe","browser_download_url":")" + kDl + tag + "/Hermit-Setup-" + v + R"(.exe"},)"
-            R"({"name":"SHA256SUMS-)" + v + R"(.txt","browser_download_url":")" + kDl + tag + "/SHA256SUMS-" + v + R"(.txt"})";
+            R"({"name":"SHA256SUMS-)" + v + R"(.txt","browser_download_url":")" + kDl + tag + "/SHA256SUMS-" + v + R"(.txt"})" +
+            (sig ? R"(,{"name":"SHA256SUMS-)" + v + R"(.txt.sig","browser_download_url":")" + kDl + tag + "/SHA256SUMS-" + v + R"(.txt.sig"})"
+                 : std::string());
     return R"({"tag_name":")" + tag + R"(","draft":)" + (draft ? "true" : "false") + R"(,"prerelease":)" +
            (prerelease ? "true" : "false") + R"(,"html_url":"https://github.com/xzZero/Hermit/releases/tag/)" + tag +
            R"(","assets":[)" + a + "]}";
@@ -47,6 +58,9 @@ std::string list(const std::vector<std::string>& releases) {
 struct FakeNet {
     std::string releases;
     std::string sums;
+    std::string sig;              // SHA256SUMS-<v>.txt.sig
+    bool has_sig = true;
+    std::string key;              // the release key the Updater trusts (hex)
     std::string installer = "MZ the installer";
     bool online = true;
     int calls = 0;
@@ -58,7 +72,10 @@ struct FakeNet {
             if (!online) { error = "Hermit couldn't reach GitHub. Check the internet connection."; return false; }
             std::string data;
             if (url.find("api.github.com") != std::string::npos) data = releases;
-            else if (url.find("SHA256SUMS-") != std::string::npos) data = sums;
+            else if (url.size() > 4 && url.compare(url.size() - 4, 4, ".sig") == 0) {
+                if (!has_sig) { error = "GitHub answered with HTTP 404."; return false; }
+                data = sig;
+            } else if (url.find("SHA256SUMS-") != std::string::npos) data = sums;
             else if (url.find("Hermit-Setup-") != std::string::npos) data = installer;
             else { error = "GitHub answered with HTTP 404."; return false; }
             if (body) *body = data;
@@ -69,6 +86,7 @@ struct FakeNet {
             launched.push_back(cmd);
             return CreateEventW(nullptr, TRUE, TRUE, nullptr);   // an "installer" that already exited
         };
+        io.release_key = key;
         return io;
     }
 };
@@ -84,6 +102,33 @@ std::string sha256_of(const std::string& data) {
     fs::remove(f, ec);
     return hex;
 }
+
+// A throwaway Ed25519 key (never a real release key) and the .sig text the release job writes:
+// base64 of the 64-byte signature of the file's exact bytes.
+struct TestKey {
+    unsigned char pk[32] = {}, sk[64] = {};
+    TestKey() { crypto_sign_keypair(pk, sk); }
+    std::string hex() const {
+        std::string h;
+        char b[3];
+        for (unsigned char c : pk) { snprintf(b, sizeof(b), "%02x", c); h += b; }
+        return h;
+    }
+    std::string sig(const std::string& message) const {
+        std::vector<unsigned char> sm(message.size() + 64);
+        unsigned long long n = 0;
+        crypto_sign(sm.data(), &n, reinterpret_cast<const unsigned char*>(message.data()), message.size(), sk);
+        return base64(sm.data(), 64);
+    }
+    static std::string base64(const unsigned char* data, DWORD size) {
+        DWORD chars = 0;
+        CryptBinaryToStringA(data, size, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, nullptr, &chars);
+        std::string out(chars, '\0');
+        CryptBinaryToStringA(data, size, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, out.data(), &chars);
+        out.resize(chars);
+        return out + "\n";
+    }
+};
 
 std::string read(const fs::path& p) {
     std::ifstream in(p, std::ios::binary);
@@ -127,6 +172,7 @@ int main() {
     pick = pick_update(list({release("v0.3.1", false), release("v0.3.2-rc1")}), "0.3.1-rc1", true, "", error);
     CHECK(pick && pick->version == "0.3.2-rc1");                                 // newest wins
     CHECK(!pick_update(list({release("v0.3.1", true, false, false)}), "0.3.0", true, "", error));   // no installer
+    CHECK(!pick_update(list({release("v0.3.1", true, false, true, false)}), "0.3.0", true, "", error));   // unsigned sums
     const std::string elsewhere = R"([{"tag_name":"v0.3.1","draft":false,"prerelease":true,"assets":[
         {"name":"Hermit-Setup-0.3.1.exe","browser_download_url":"https://evil.example/Hermit-Setup-0.3.1.exe"},
         {"name":"SHA256SUMS-0.3.1.txt","browser_download_url":"https://evil.example/SHA256SUMS-0.3.1.txt"}]}])";
@@ -177,7 +223,8 @@ int main() {
     // ---- the Updater with a fake network ----
     const fs::path base = fs::temp_directory_path() / ("hermit-updater-test-" + std::to_string(GetCurrentProcessId()));
     fs::remove_all(base, ec);
-    const fs::path root = base / "root", temp = base / "temp", config = root / "runtime" / "config";
+    // A % in the download path must reach the installer literally (no shell expansion).
+    const fs::path root = base / "root", temp = base / "temp%PATH%", config = root / "runtime" / "config";
     fs::create_directories(config);
     fs::create_directories(temp);
     // Downloads go under %TMP%: point it at a folder this test can watch.
@@ -259,30 +306,71 @@ int main() {
         CHECK(!Updater(root.string(), net.io()).state().available);              // skip is kept
         fs::remove(config / "update-skip", ec);
     }
-    {   // Install: a checksum mismatch refuses, runs nothing and leaves no download behind.
+    {   // Downloads left behind by an install that ended hermitd are removed at the next start.
+        fs::create_directories(temp / "Hermit-Update-stale");
+        std::ofstream(temp / "Hermit-Update-stale" / ("Hermit-Setup-" + next + ".exe")) << "old";
         FakeNet net;
+        Updater u(root.string(), net.io());
+        CHECK(fs::is_empty(temp));
+    }
+    {   // Install: only a checksum file signed with the release key, and a matching installer.
+        const TestKey release_key, other_key;
+        FakeNet net;
+        net.key = release_key.hex();
         net.releases = list({release("v" + next)});
-        net.sums = std::string(64, '0') + "  Hermit-Setup-" + next + ".exe\n";
+        const std::string good_sums = sha256_of(net.installer) + "  Hermit-Setup-" + next + ".exe\n";
         Updater u(root.string(), net.io());
         u.check_async(true);
         u.wait();
         CHECK(u.state().available);
         std::string err;
-        CHECK(!u.install(err));
-        CHECK(err.find("checksum") != std::string::npos && err.find("not run") != std::string::npos);
-        CHECK(net.launched.empty() && !u.state().installing);
-        CHECK(fs::is_empty(temp));
-        // No checksum for the installer in the sums file: refused the same way.
-        net.sums = hex64 + "  Hermit-" + next + "-win64.zip\n";
-        CHECK(!u.install(err) && err.find("checksum") != std::string::npos && net.launched.empty());
-        CHECK(fs::is_empty(temp));
-        // Matching: the installer runs interactively (never silent), then the download is removed.
-        net.sums = sha256_of(net.installer) + "  Hermit-Setup-" + next + ".exe\n";
+        // Refused: nothing runs, nothing is left behind, and the reason names the failed check.
+        const auto refused = [&](Updater& up, const char* why) {
+            err.clear();
+            return !up.install(err) && err.find(why) != std::string::npos && err.find("not run") != std::string::npos &&
+                   net.launched.empty() && !up.state().installing && fs::is_empty(temp);
+        };
+        net.sums = good_sums;
+        net.has_sig = false;
+        CHECK(refused(u, "signature"));                                          // missing .sig
+        net.has_sig = true;
+        net.sig = "not base64 at all\n";
+        CHECK(refused(u, "signature"));                                          // unreadable .sig
+        net.sig = TestKey::base64(std::vector<unsigned char>(64, 0).data(), 64);
+        CHECK(refused(u, "signature"));                                          // bad signature
+        net.sig = other_key.sig(good_sums);
+        CHECK(refused(u, "signature"));                                          // another key
+        net.sig = release_key.sig(good_sums + "\n");
+        CHECK(refused(u, "signature"));                                          // other bytes
+        {
+            FakeNet unkeyed = net;                                               // a build without a release key
+            unkeyed.key.clear();
+            unkeyed.sig = release_key.sig(good_sums);
+            Updater nokey(root.string(), unkeyed.io());
+            err.clear();
+            CHECK(!nokey.install(err) && err.find("signing key") != std::string::npos && unkeyed.launched.empty());
+            CHECK(fs::is_empty(temp));
+        }
+        // Signed, but the installer doesn't match: refused as before.
+        net.sums = std::string(64, '0') + "  Hermit-Setup-" + next + ".exe\n";
+        net.sig = release_key.sig(net.sums);
+        CHECK(refused(u, "checksum"));
+        net.sums = hex64 + "  Hermit-" + next + "-win64.zip\n";                 // no checksum for the installer
+        net.sig = release_key.sig(net.sums);
+        CHECK(refused(u, "checksum"));
+        // Signed and matching: the installer itself starts, interactively, with no shell between.
+        net.sums = good_sums;
+        net.sig = release_key.sig(good_sums);
         CHECK(u.install(err));
         u.wait();
         CHECK(net.launched.size() == 1);
         const std::wstring& cmd = net.launched[0];
-        CHECK(cmd.find(L"Hermit-Setup-" + std::wstring(next.begin(), next.end()) + L".exe") != std::wstring::npos);
+        const std::wstring setup = L"\\Hermit-Setup-" + std::wstring(next.begin(), next.end()) + L".exe\" /DIR=\"";
+        CHECK(cmd.rfind(L"\"" + temp.wstring() + L"\\Hermit-Update-", 0) == 0);    // quoted, %PATH% kept literally
+        CHECK(cmd.find(setup) != std::wstring::npos);
+        const std::wstring tail = L"\" /HERMITUPDATE=1";
+        CHECK(cmd.size() > tail.size() && cmd.compare(cmd.size() - tail.size(), tail.size(), tail) == 0);
+        CHECK(cmd.find(L"cmd.exe") == std::wstring::npos && cmd.find(L"start ") == std::wstring::npos);
         CHECK(cmd.find(L"/VERYSILENT") == std::wstring::npos && cmd.find(L"/SILENT") == std::wstring::npos);
         CHECK(fs::is_empty(temp));
         CHECK(!u.state().installing);                                            // the installer exited

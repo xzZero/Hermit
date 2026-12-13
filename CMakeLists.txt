@@ -33,6 +33,25 @@ endif()
 add_library(nlohmann_json INTERFACE)
 target_include_directories(nlohmann_json INTERFACE "${PROJECT_SOURCE_DIR}/vendor")
 
+# Vendored TweetNaCl 20140427 (public domain): the Ed25519 check of a release's signed
+# SHA256SUMS file before an update installs (L-115). Pinned like json.hpp.
+foreach(_f "tweetnacl.c=02e65bc3013ff2168983365e55906bc783c4c7e0a60d8100f17bb303a17175c4"
+           "tweetnacl.h=43f29ad721d9927b747b0100ab4160c119e7bb180c7c98a66e4bf79d31244287")
+    string(REPLACE "=" ";" _pair "${_f}")
+    list(GET _pair 0 _name)
+    list(GET _pair 1 _want)
+    file(SHA256 "${PROJECT_SOURCE_DIR}/vendor/tweetnacl/${_name}" _got)
+    if(NOT _got STREQUAL _want)
+        message(FATAL_ERROR "vendor/tweetnacl/${_name} hash mismatch")
+    endif()
+endforeach()
+add_library(tweetnacl STATIC vendor/tweetnacl/tweetnacl.c src/wsm-runtime/src/tweetnacl_randombytes.c)
+target_include_directories(tweetnacl PUBLIC "${PROJECT_SOURCE_DIR}/vendor/tweetnacl")
+target_link_libraries(tweetnacl PRIVATE bcrypt)
+if(MSVC)
+    set_source_files_properties(vendor/tweetnacl/tweetnacl.c PROPERTIES COMPILE_OPTIONS "/W0")
+endif()
+
 add_subdirectory(src/wsm-proto)
 add_subdirectory(src/wsm-core)
 add_subdirectory(src/wsm-compositor)

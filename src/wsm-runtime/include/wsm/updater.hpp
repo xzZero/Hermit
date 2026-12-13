@@ -62,6 +62,8 @@ struct UpdaterIo {
                        uint64_t max_bytes, std::string& error)> get;
     // Starts a command line in a process of its own; its process handle, or null.
     std::function<void*(const std::wstring& cmdline)> launch;
+    // Hermit's release signing public key (Ed25519, 64 hex digits); empty: no update installs.
+    std::string release_key;
 };
 UpdaterIo default_updater_io();
 
