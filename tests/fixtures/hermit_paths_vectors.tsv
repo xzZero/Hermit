@@ -8,7 +8,16 @@ u	D:\	/Volumes/D
 w	/Volumes/D	D:\
 m	/Volumes/D	D:/
 u	\\server\s	!
-u	\\?\C:\x	!
+u	\\?\C:\x	/Volumes/C/x
+u	\\?\h:\Hermit-share\a	/Volumes/Hermit-share/a
+u	\\?\UNC\server\s\x	!
+u	\\.\C:\x	!
+u	\\?\C:/x	!
+u	\\?\C:\a\..\b	!
+# L-113: longer than MAX_PATH (260) both ways.
+u	C:\long-folder-name-0-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\long-folder-name-1-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\long-folder-name-2-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\long-folder-name-3-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\long-folder-name-4-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\long-folder-name-5-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq	/Volumes/C/long-folder-name-0-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq/long-folder-name-1-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq/long-folder-name-2-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq/long-folder-name-3-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq/long-folder-name-4-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq/long-folder-name-5-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq
+u	\\?\C:\long-folder-name-0-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\long-folder-name-1-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\long-folder-name-2-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\long-folder-name-3-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\long-folder-name-4-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\long-folder-name-5-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq	/Volumes/C/long-folder-name-0-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq/long-folder-name-1-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq/long-folder-name-2-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq/long-folder-name-3-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq/long-folder-name-4-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq/long-folder-name-5-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq
+w	/Volumes/C/long-folder-name-0-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq/long-folder-name-1-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq/long-folder-name-2-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq/long-folder-name-3-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq/long-folder-name-4-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq/long-folder-name-5-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq	C:\long-folder-name-0-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\long-folder-name-1-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\long-folder-name-2-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\long-folder-name-3-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\long-folder-name-4-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\long-folder-name-5-qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq
 u	//server/s	!
 u	C:x	!
 u	C:	!

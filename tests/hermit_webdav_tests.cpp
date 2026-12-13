@@ -156,6 +156,37 @@ int main() {
     const auto listing = req("PROPFIND", "/t/T/", "Depth: 1");
     CHECK(listing.find("doc.txt<") != std::string::npos && listing.find(".hermit-put-") == std::string::npos);
 
+    // L-113: a shared folder deeper than MAX_PATH (a node_modules tree) works for every method.
+    // This test program has no longPathAware manifest, as on a PC where the policy is off, so
+    // only extended-length paths reach these files; the test itself uses them to check.
+    {
+        const auto ext = [](const fs::path& p) { return fs::path(L"\\\\?\\" + fs::absolute(p).wstring()); };
+        const std::string seg = "deep-folder-" + std::string(40, 'x');
+        std::string rel;
+        fs::path deep = tmpA;
+        for (int i = 0; i < 6; ++i) {
+            rel += "/" + seg + std::to_string(i);
+            deep /= seg + std::to_string(i);
+        }
+        CHECK(deep.wstring().size() > MAX_PATH);
+        CHECK(fs::create_directories(ext(deep)));
+        { std::ofstream(ext(deep / "old.txt")) << "old"; }
+        CHECK(status(put("/t/T" + rel + "/new.txt", "long")) == 201 && slurp(ext(deep / "new.txt")) == "long");
+        CHECK(status(put("/t/T" + rel + "/new.txt", "longer")) == 204 && slurp(ext(deep / "new.txt")) == "longer");
+        const auto got = req("GET", "/t/T" + rel + "/old.txt");
+        CHECK(status(got) == 200 && got.size() >= 3 && got.substr(got.size() - 3) == "old");
+        const auto list = req("PROPFIND", "/t/T" + rel + "/", "Depth: 1");
+        CHECK(status(list) == 207 && list.find("old.txt<") != std::string::npos && list.find("new.txt<") != std::string::npos);
+        CHECK(status(req("MKCOL", "/t/T" + rel + "/sub")) == 201 && fs::is_directory(ext(deep / "sub")));
+        CHECK(status(req("COPY", "/t/T" + rel + "/old.txt", "Destination: /t/T" + rel + "/sub/copy.txt")) == 201 &&
+              slurp(ext(deep / "sub" / "copy.txt")) == "old");
+        CHECK(status(req("MOVE", "/t/T" + rel + "/new.txt", "Destination: /t/T" + rel + "/sub/moved.txt")) == 201 &&
+              slurp(ext(deep / "sub" / "moved.txt")) == "longer" && !fs::exists(ext(deep / "new.txt")));
+        CHECK(status(req("DELETE", "/t/T" + rel + "/sub/")) == 204 && !fs::exists(ext(deep / "sub")));
+        CHECK(status(req("GET", "/t/R" + rel + "/old.txt")) == 404);   // still only inside its own share
+        fs::remove_all(ext(tmpA / (seg + "0")));
+    }
+
     // H5: the Hermit root, secrets and autostart folders are never served, for reads or writes,
     // whatever the drive choices; nor is anything a junction reaches outside the drive.
     const fs::path prot = tmpA / "data" / "protected-root";

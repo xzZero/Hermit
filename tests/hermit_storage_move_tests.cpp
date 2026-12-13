@@ -383,6 +383,36 @@ int real_paths() {
     return 0;
 }
 
+// L-113: a storage folder deeper than MAX_PATH. This test program has no longPathAware
+// manifest, as on a PC where the policy is off; the test reads through extended-length paths.
+int long_paths() {
+    const auto ext = [](const fs::path& p) { return fs::path(L"\\\\?\\" + p.wstring()); };
+    Fixture f("long");
+    fs::path picked = f.base;
+    for (int i = 0; i < 5; ++i) picked /= "a-long-storage-folder-name-" + std::to_string(i) + std::string(30, 'y');
+    const auto to = picked / "Hermit-Runtime";
+    CHECK((to / "vms/a/disk.qcow2").wstring().size() > MAX_PATH);
+    CHECK(fs::create_directories(ext(picked)));
+    const auto disk = read_all(f.root / "runtime/reims-ctl/vms/a/disk.qcow2");
+    CHECK(check_move_destination(f.root, picked, {}, test_env()).empty());
+    const auto r = move_storage(f.root, picked, {}, test_env(), nullptr);
+    CHECK(r.at("ok") == true);
+    CHECK(read_all(ext(to / "vms/a/disk.qcow2")) == disk && fs::exists(ext(to / "installers/x.img")));
+    for (const char* n : {"vms", "installers", "tmp"}) CHECK(points_to(f.link(n), ext(to / n)));
+    CHECK(read_all(f.root / "runtime/reims-ctl/vms/a/disk.qcow2") == disk);   // through the junction
+    mark_move_proven(f.root);
+    CHECK(cleanup_move(f.root).at("ok") == true && !fs::exists(f.old_target / "vms/a/disk.qcow2"));
+    // ...and back out of it: copied from, then cleaned up in, the long folder.
+    const auto back = f.base / "back" / "Hermit-Runtime";
+    CHECK(move_storage(f.root, f.base / "back", {}, test_env(), nullptr).at("ok") == true);
+    CHECK(read_all(back / "vms/a/disk.qcow2") == disk);
+    mark_move_proven(f.root);
+    CHECK(cleanup_move(f.root).at("ok") == true && !fs::exists(ext(to / "vms/a/disk.qcow2")));
+    CHECK(remove_tree_no_follow(f.base / ("a-long-storage-folder-name-0" + std::string(30, 'y'))));
+    CHECK(!fs::exists(ext(picked)));
+    return 0;
+}
+
 int same_volume() {
     Fixture f("rename");
     const auto disk = read_all(f.root / "runtime/reims-ctl/vms/a/disk.qcow2");
@@ -407,6 +437,7 @@ int main() {
     if (!rc) rc = same_volume();
     if (!rc) rc = switch_crash_plain_folders();
     if (!rc) rc = real_paths();
+    if (!rc) rc = long_paths();
     if (!rc) std::cout << "hermit_storage_move_tests passed\n";
     return rc;
 }
