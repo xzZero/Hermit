@@ -1,6 +1,8 @@
 #pragma once
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <functional>
 #include <mutex>
 #include <thread>
 #include <utility>
@@ -12,7 +14,10 @@ namespace wsm::runtime {
 // (a timeout would bring the use after free back): helpers must end once the owner is stopped.
 class BackgroundWork {
 public:
-    BackgroundWork() = default;
+    static constexpr int kStuckExitCode = 70;
+    explicit BackgroundWork(std::chrono::milliseconds limit = std::chrono::seconds(60),
+                            std::function<void(size_t)> on_timeout = {})
+        : limit_(limit), on_timeout_(std::move(on_timeout)) {}
     BackgroundWork(const BackgroundWork&) = delete;
     BackgroundWork& operator=(const BackgroundWork&) = delete;
     ~BackgroundWork() {
@@ -41,5 +46,7 @@ private:
     std::mutex mu_;
     std::condition_variable idle_;
     size_t count_ = 0;   // helpers not yet returned (mu_)
+    std::chrono::milliseconds limit_;
+    std::function<void(size_t)> on_timeout_;
 };
 } // namespace wsm::runtime
