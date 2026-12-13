@@ -11,8 +11,8 @@ User notes: [docs/release/0.3.3-notes.md](docs/release/0.3.3-notes.md).
   sshd `Match User _hermit` block allowing only public keys, checked with `sshd -t`), passwordless
   sudo for it alone (`/etc/sudoers.d/hermit`). Root commands run in a clean environment
   (`env -i`, root's HOME, `zsh -f`); root scripts come on stdin, never from the user's folders, and
-  the steps that touch the user's files run as the user (review round 11, H-27.1, M-27.2). The first-boot setup makes it; an existing runtime gets it at
-  its next start over the old way in (`hermit-privileged.sh`), and hermitd uses it only after it
+  the steps that touch the user's files run as the user (review round 11, H-27.1, M-27.2). The
+  first-boot setup makes it; an existing runtime gets it at its next start over the old way in (`hermit-privileged.sh`), and hermitd uses it only after it
   checked that it works. Every root command hermitd sends goes over it: guest setup, app installs,
   developer tools, Xcode's first launch, runtime profile, disk grow and shrink, password change,
   `hmt -u <other user>`, app launch (`launchctl asuser`), clock fix, shutdown and restart, and the
