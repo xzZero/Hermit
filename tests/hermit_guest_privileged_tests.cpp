@@ -34,10 +34,22 @@ bool has(const std::string& text, const std::string& part) { return text.find(pa
 }
 
 int main() {
-    // Root: through sudo, with the macOS user's HOME (hermitd's "~/" paths) and HERMIT_USER.
-    CHECK(root_command("zsh ~/x/wsm-trim.sh") ==
-          "sudo -n /usr/bin/env HOME=/Users/wsm HERMIT_USER=wsm /bin/zsh -c 'zsh ~/x/wsm-trim.sh'");
-    CHECK(root_command("echo 'a'") == "sudo -n /usr/bin/env HOME=/Users/wsm HERMIT_USER=wsm /bin/zsh -c 'echo '\\''a'\\'''");
+    // Root: through sudo, in a clean environment with root's HOME and zsh -f, so no file of the
+    // macOS user (~/.zshenv, ZDOTDIR) is read (review H-27.1). HERMIT_USER/HERMIT_HOME name the user.
+    const std::string env = "sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/root LANG=en_US.UTF-8 "
+                            "HERMIT_USER=wsm HERMIT_HOME=/Users/wsm /bin/zsh -f -c ";
+    CHECK(root_command("id") == env + "'id'");
+    CHECK(root_command("echo 'a'") == env + "'echo '\\''a'\\'''");
+    CHECK(root_command("x").find("HOME=/Users/wsm") == std::string::npos);
+    // A root script comes on stdin, read whole before it runs: never a file the user can write.
+    CHECK(root_script_command("/bin/zsh -f", "wsm-trim.sh") == "/bin/zsh -f -c \"$(/bin/cat)\" wsm-trim.sh");
+    // The root part of /api/apps/remove: only a plain /Applications bundle, quoted (review I-27.4).
+    CHECK(app_remove_command("/Applications/Foo Bar.app") ==
+          std::optional<std::string>("pkill -f '/Applications/Foo Bar.app/Contents/MacOS/'; rm -rf '/Applications/Foo Bar.app'"));
+    CHECK(app_remove_command("/Applications/It's.app")->find("'/Applications/It'\\''s.app'") != std::string::npos);
+    CHECK(!app_remove_command("/Applications/A.app\nrm -rf /"));
+    CHECK(!app_remove_command("/Applications/A\r.app") && !app_remove_command(std::string("/Applications/A\0.app", 20)));
+    CHECK(!app_remove_command("/Applications/../etc.app") && !app_remove_command("/Users/wsm/A.app") && !app_remove_command("/Applications/"));
 
     // The login: the macOS user until the marker exists, then _hermit; a new disk forgets it.
     const fs::path root = fs::temp_directory_path() / ("hermit-priv-" + std::to_string(GetCurrentProcessId()));

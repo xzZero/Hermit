@@ -12,7 +12,9 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir -p "$base/mock" "$base/root/etc/sudoers.d"
-export HERMIT_TEST_ROOT="$base/root" HERMIT_DSCL="$base/mock/dscl" HERMIT_VISUDO="$base/mock/visudo"
+export HERMIT_TEST_ROOT="$base/root" HERMIT_DSCL="$base/mock/dscl" HERMIT_VISUDO="$base/mock/visudo" HERMIT_SSHD="$base/mock/sshd"
+mkdir -p "$base/root/etc/ssh/sshd_config.d"
+printf 'Include /etc/ssh/sshd_config.d/*\nUsePAM yes\n' > "$base/root/etc/ssh/sshd_config"
 export DS="$base/ds" LOG="$base/calls.log"
 : > "$DS"
 # dscl . -read|-search|-create|-append|-passwd, on "record attr value" lines in $DS.
@@ -35,6 +37,12 @@ cat > "$base/mock/visudo" <<'MOCK'
 echo "visudo $*" >> "$LOG"
 if [ "$1" = -cqf ]; then ! grep -q REFUSE "$2"; else [ -z "${VISUDO_ALL_FAIL:-}" ]; fi
 MOCK
+# sshd -t fails with SSHD_FAIL.
+cat > "$base/mock/sshd" <<'MOCK'
+#!/bin/sh
+echo "sshd $*" >> "$LOG"
+[ "$1" = -t ] && [ -z "${SSHD_FAIL:-}" ]
+MOCK
 chmod +x "$base/mock/"*
 key='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTests wsm-runtime'
 sd="$base/root/etc/sudoers.d"
@@ -54,9 +62,14 @@ run makes_account 0 "$key" ""
 check grep -qx "/Users/_hermit UniqueID 451" "$DS"
 check grep -qx "/Users/_hermit IsHidden 1" "$DS"
 check grep -qx "/Users/_hermit NFSHomeDirectory /private/var/hermit" "$DS"
-check grep -qx "/Users/_hermit password set" "$DS"
+# Review M-27.2: no usable password (none in any argv), key only.
+check grep -qx "/Users/_hermit Password \*" "$DS"
+grep -q -- "-passwd" "$LOG" && { echo "FAIL a password was set through argv"; fail=1; }
 check grep -qx "/Groups/com.apple.access_ssh GroupMembership _hermit" "$DS"
-check test "$(cat "$base/root/private/var/hermit/.ssh/authorized_keys")" = "no-agent-forwarding,no-port-forwarding,no-X11-forwarding $key"
+check test "$(cat "$base/root/private/var/hermit/.ssh/authorized_keys")" = "restrict,pty $key"
+conf="$base/root/etc/ssh/sshd_config.d/100-hermit.conf"
+check test "$(cat "$conf")" = "$(printf 'Match User _hermit\n\tPasswordAuthentication no\n\tKbdInteractiveAuthentication no\n\tAuthenticationMethods publickey')"
+check grep -qx "sshd -t" "$LOG"
 check test "$(cat "$sd/hermit")" = "_hermit ALL=(ALL) NOPASSWD: ALL"
 check test ! -e "$sd/wsm"
 check grep -q "visudo -cqf $sd/.hermit.hermit-new" "$LOG"
@@ -96,6 +109,18 @@ HERMIT_PRIV_KEY= HERMIT_WSM_SUDO=on sh "$base/refusing.sh" > "$base/out" 2>&1; r
 check test "$rc" = 5
 check test "$(cat "$sd/wsm")" = "keep me"
 ls -A "$sd" | grep -q hermit-new && { echo "FAIL refused rule left a .hermit-new file"; fail=1; }
+
+# sshd refuses the block: it goes again, with a warning; the rest still works.
+SSHD_FAIL=1 run sshd_refused 0 "" ""
+check test ! -e "$conf"
+check grep -q "warning: sshd" "$base/out"
+run sshd_back 0 "" ""
+check test -e "$conf"
+# No Include of sshd_config.d in sshd_config: nothing written there.
+rm -f "$conf"; printf 'UsePAM yes\n' > "$base/root/etc/ssh/sshd_config"
+run sshd_no_include 0 "" ""
+check test ! -e "$conf"
+check grep -q "warning: sshd" "$base/out"
 
 # A broken sudoers set is reported.
 VISUDO_ALL_FAIL=1 run whole_check_fails 7 "" ""

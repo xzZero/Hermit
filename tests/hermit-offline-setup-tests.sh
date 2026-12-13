@@ -47,7 +47,6 @@ run() {
     printf 'pw-new' > "$base/payload/password"
     printf 'kc-new' > "$base/payload/kcpassword"
     echo "ssh-ed25519 AAAA wsm-runtime" > "$base/payload/authorized_keys"
-    printf 'hermit-pw' > "$base/payload/hermit-password"
     [ -n "$2" ] && : > "$base/payload/password-new"
     [ -n "$1" ] && printf 'kc-source' > "$DATA/private/etc/kcpassword"
     ACCOUNT_EXISTS=$1 sh "$script" "$base/payload" > "$base/out.log" 2>&1 < /dev/null
@@ -71,8 +70,8 @@ check "new install: account created with the password" 'grep -q -- "-create /Loc
 check "new install: kcpassword written" '[ "$(kc)" = kc-new ]'
 # 0.3.2: Hermit's privileged login, hidden, key only (with no forwarding), passwordless sudo for it alone.
 check "new install: _hermit created hidden" 'grep -q -- "-create /Local/Target/Users/_hermit IsHidden 1" "$LOG" && grep -q -- "-create /Local/Target/Users/_hermit UniqueID 450" "$LOG"'
-check "new install: _hermit has a random password" 'grep -q -- "-passwd /Local/Target/Users/_hermit hermit-pw" "$LOG"'
-check "new install: _hermit key only" '[ "$(cat "$DATA/private/var/hermit/.ssh/authorized_keys")" = "no-agent-forwarding,no-port-forwarding,no-X11-forwarding ssh-ed25519 AAAA wsm-runtime" ]'
+check "new install: _hermit has no usable password (M-27.2)" 'grep -q -- "-create /Local/Target/Users/_hermit Password \*" "$LOG" && ! grep -q -- "-passwd /Local/Target/Users/_hermit" "$LOG"'
+check "new install: _hermit key only" '[ "$(cat "$DATA/private/var/hermit/.ssh/authorized_keys")" = "restrict,pty ssh-ed25519 AAAA wsm-runtime" ]'
 check "new install: _hermit sudo rule" '[ "$(cat "$DATA/private/etc/sudoers.d/hermit")" = "_hermit ALL=(ALL) NOPASSWD: ALL" ]'
 check "new install: wsm keeps its rule" '[ "$(cat "$DATA/private/etc/sudoers.d/wsm")" = "wsm ALL=(ALL) NOPASSWD: ALL" ]'
 
