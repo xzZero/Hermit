@@ -166,18 +166,35 @@ jobs:
           Set-Content -LiteralPath "dist\SHA256SUMS-$v.txt" -Value $lines -Encoding ASCII
           Get-Content "dist\SHA256SUMS-$v.txt"
 
-      # The checklist's asset check (checksums, QEMU gate, secrets, GPL bundle, version, notices)
+      # The checklist's asset check (checksums, QEMU gate, installer, secrets, GPL bundle, version, notices)
       # on a copy of exactly the four assets, before the draft exists.
       - name: Verify release assets
         shell: powershell
+        timeout-minutes: 20 # a hung install or check fails here, not at the job limit
         run: |
           $ErrorActionPreference = 'Stop'
           $v = $env:HERMIT_VERSION
           $assets = Join-Path $env:RUNNER_TEMP 'assets'
           New-Item -ItemType Directory -Path $assets | Out-Null
           foreach ($f in "Hermit-$v-win64.zip", "Hermit-Setup-$v.exe", "Hermit-$v-gpl-sources.zip", "SHA256SUMS-$v.txt") { Copy-Item -LiteralPath (Join-Path dist $f) -Destination $assets }
-          & powershell -NoProfile -ExecutionPolicy Bypass -File packaging\verify-release.ps1 -Dir $assets -Tag "v$v"
-          if ($LASTEXITCODE -ne 0) { throw "verify-release.ps1 failed ($LASTEXITCODE)" }
+          # The installer check: install the Setup exe for this user into a new temp folder, compare
+          # it with the zip's package (verify-release.ps1 -InstalledDir), then uninstall. Each run of
+          # Setup or its uninstaller gets 10 minutes; the step's timeout bounds the rest.
+          $inst = Join-Path $env:RUNNER_TEMP 'hermit-install'
+          $log = Join-Path $env:RUNNER_TEMP 'hermit-install.log'
+          $p = Start-Process -FilePath (Join-Path $assets "Hermit-Setup-$v.exe") -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/CURRENTUSER', "/DIR=`"$inst`"", "/LOG=`"$log`""
+          if (-not $p.WaitForExit(600000)) { $p.Kill(); Get-Content -LiteralPath $log -Tail 30 -ErrorAction SilentlyContinue; throw 'Hermit setup did not finish in 10 minutes' }
+          if ($p.ExitCode -ne 0) { Get-Content -LiteralPath $log -Tail 30 -ErrorAction SilentlyContinue; throw "Hermit setup failed with exit code $($p.ExitCode)" }
+          & powershell -NoProfile -ExecutionPolicy Bypass -File packaging\verify-release.ps1 -Dir $assets -Tag "v$v" -InstalledDir $inst
+          $verify = $LASTEXITCODE
+          # The uninstaller starts a copy of itself from %TEMP% and exits; it is done when unins000.exe is gone.
+          $un = Join-Path $inst 'unins000.exe'
+          Start-Process -FilePath $un -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
+          $deadline = (Get-Date).AddMinutes(10)
+          while ((Test-Path -LiteralPath $un) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
+          if ($verify -ne 0) { throw "verify-release.ps1 failed ($verify)" }
+          if (Test-Path -LiteralPath $un) { throw 'Hermit uninstall did not finish in 10 minutes' }
+          if (Test-Path -LiteralPath (Join-Path $inst 'bin')) { throw "Hermit uninstall left $inst\bin" }
 
       - name: Create draft release
         shell: powershell
@@ -225,9 +242,16 @@ jobs:
           [[ "$hex" =~ ^[0-9a-f]{64}$ ]] || { echo "packaging/release-signing-key.txt holds no public key"; exit 1; }
           d=$(mktemp -d)
           trap 'rm -rf "$d"' EXIT
+          # The secret as pasted (v0.3.2's sign job: "Could not read private key"): CRs, padding and
+          # blank lines go; a value with no BEGIN line is base64 of the whole PEM. Never printed.
+          printf '%s\n' "$HERMIT_RELEASE_SIGNING_KEY" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d' > "$d/key.pem"
+          if ! grep -q -- '-----BEGIN' "$d/key.pem"; then
+            tr -d '[:space:]' < "$d/key.pem" | base64 -d 2>/dev/null | tr -d '\r' > "$d/key.dec" || true
+            mv "$d/key.dec" "$d/key.pem"
+          fi
+          openssl pkey -in "$d/key.pem" -noout 2>/dev/null || { echo "HERMIT_RELEASE_SIGNING_KEY is not a valid PEM private key"; exit 1; }
           sums="SHA256SUMS-$V.txt"
           gh release download "v$V" -R "$GITHUB_REPOSITORY" -p "$sums" -D "$d"
-          printf '%s\n' "$HERMIT_RELEASE_SIGNING_KEY" > "$d/key.pem"
           openssl pkeyutl -sign -rawin -inkey "$d/key.pem" -in "$d/$sums" -out "$d/sig.bin"
           rm -f "$d/key.pem"
           # The signature must verify with the public key hermitd embeds (a wrong secret fails here).
