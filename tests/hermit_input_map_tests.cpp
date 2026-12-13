@@ -77,14 +77,19 @@ static int keys() {
     CHECK(vk_to_qcode('A') == "a" && vk_to_qcode('7') == "7" && vk_to_qcode(VK_F12) == "f12");
     CHECK(vk_to_qcode(VK_OEM_3) == "grave_accent" && vk_to_qcode(VK_NUMPAD5) == "kp_5");
     // N3: F13-F24, media, menu and lock keys.
-    CHECK(vk_to_qcode(VK_F13) == "f13" && vk_to_qcode(VK_F18) == "f18" && vk_to_qcode(VK_F24) == "f24");
+    // L-601: QEMU's usb-kbd turns a qcode into a HID usage through a table that disagrees with
+    // its own qcode map (hw/input/hid.c): qcode f13 reaches macOS as F17. Each F key goes as the
+    // qcode that lands on its own HID usage; F16 and F20-F24 have none, so they are not sent.
+    CHECK(vk_to_qcode(VK_F13) == "kp_equals" && vk_to_qcode(VK_F14) == "f20" && vk_to_qcode(VK_F15) == "lf");
+    CHECK(vk_to_qcode(VK_F17) == "f13" && vk_to_qcode(VK_F18) == "f14" && vk_to_qcode(VK_F19) == "f15");
+    for (uint32_t vk : {VK_F16, VK_F20, VK_F21, VK_F22, VK_F23, VK_F24}) CHECK(vk_to_qcode(vk).empty());
     CHECK(vk_to_qcode(VK_VOLUME_MUTE) == "audiomute");
     CHECK(vk_to_qcode(VK_VOLUME_DOWN) == "volumedown");
     CHECK(vk_to_qcode(VK_VOLUME_UP) == "volumeup");
     CHECK(vk_to_qcode(VK_MEDIA_PLAY_PAUSE) == "audioplay");
     CHECK(vk_to_qcode(VK_MEDIA_NEXT_TRACK) == "audionext");
     CHECK(vk_to_qcode(VK_MEDIA_PREV_TRACK) == "audioprev");
-    CHECK(vk_to_qcode(VK_APPS) == "menu");
+    CHECK(vk_to_qcode(VK_APPS) == "compose");   // L-601: qcode menu has no HID usage in usb-kbd
     CHECK(vk_to_qcode(VK_SNAPSHOT) == "print");
     CHECK(vk_to_qcode(VK_SCROLL) == "scroll_lock");
     CHECK(vk_to_qcode(VK_PAUSE) == "pause");
