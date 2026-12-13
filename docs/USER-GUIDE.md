@@ -17,6 +17,7 @@ Hermit is an early release. Some features are marked experimental: they may not 
 - [Updates](#updates)
 - [Backup, export and snapshots](#backup-export-and-snapshots)
 - [Uninstall](#uninstall)
+- [Known limits](#known-limits)
 - [Troubleshooting](#troubleshooting)
 - [Privacy](#privacy)
 
@@ -104,6 +105,13 @@ Choose a layout in Settings > Keyboard:
 
 On keyboards with AltGr (for example German or French), AltGr characters such as `@`, `{` or `€` work in Mac apps. Hermit sends the U.S. key that types the character. This works while Right Alt is set to Option (the default) and macOS uses the U.S. input source.
 
+### Function keys and the Menu key
+
+- F13 to F24 reach macOS as the same keys. macOS has no keys beyond F20, and it uses F14 and F15 for screen brightness, as with any PC keyboard.
+- Print Screen arrives in macOS as F13, Scroll Lock as F14 and Pause as F15, as with a PC keyboard on a Mac.
+- The Menu key opens the context menu in Mac apps.
+- Mute works. macOS does not act on Volume Up and Volume Down from Hermit's keyboard.
+
 ## The hmt command line
 
 `hmt` works like `wsl`: it runs a command in macOS, or opens a macOS shell. Run `hmt --help` for the full list.
@@ -184,6 +192,7 @@ In macOS, `hmt-sim` drives the iOS Simulator (experimental) once Xcode is instal
   hmtpath -w /Volumes/Hermit-share/notes.txt
   ```
 
+- **Long paths.** Paths longer than 260 characters work, also when Windows' long-path setting is off (the default). This covers deep files in a shared folder (for example in `node_modules`), `hmt --cd` and `hmtpath`. Both also take `\\?\C:\...` paths.
 - **File access for `hmt`.** macOS blocks remote logins from reading shared folders until you allow it. Run `hmt --enable-file-access`, or in macOS open System Settings > Privacy & Security > Full Disk Access, select **+**, press Cmd+Shift+G, enter `/usr/libexec/sshd-keygen-wrapper`, select **Open** and turn it on. This lets any SSH login to the Mac read all of its files. Only this PC can log in, with Hermit's key.
 
 ## Settings
@@ -253,7 +262,9 @@ These commands need the instance to be stopped (`hmt --shutdown`).
 | `hmt --snapshot-delete <name> <snapshot>` | Delete a snapshot. |
 | `hmt --export <name> <file.tar>` | Write the whole instance to a tar file. |
 | `hmt --import <name> <file.tar> [<dir>]` | Add an exported instance, then run `hmt --repair <name>`. |
-| `hmt --import-in-place <name> <dir>` | Register an instance whose files are already in `<dir>`. |
+| `hmt --import-in-place <name> <dir>` | Register an instance whose files are already in `<dir>`, then run `hmt --repair <name>`. |
+
+An imported instance needs `hmt --repair <name>` once before other commands. Until then, starting macOS in it stops at once with a message that says so. Exports can be saved to and imported from deep folders, but Hermit refuses to import *into* a folder whose path is too long for macOS to run from.
 
 Example:
 
@@ -305,6 +316,10 @@ The uninstaller removes the programs, the `bin` folder from your PATH, the Start
 - the Start menu and desktop shortcuts of Mac apps.
 
 Delete these yourself if you do not need them. The macOS disk can be larger than 40 GB.
+
+## Known limits
+
+- **Admin rights in macOS.** Hermit's macOS user can run admin commands (`sudo`) without a password. Hermit relies on this for setup, `hmt -u root`, app installs and developer tools. So treat apps you install in macOS like apps on your PC: any of them can act as admin inside macOS. A separate Hermit admin login is planned.
 
 ## Troubleshooting
 

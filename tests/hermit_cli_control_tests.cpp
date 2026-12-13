@@ -502,7 +502,7 @@ static int run() {
     }
 
     auto ver = ctl({L"--version"}, tok, port);
-    CHECK(ver.rc == 0 && has(ver.out, "Hermit version: 0.3.0") && has(ver.out, "hermitd: 9.8.7"));
+    CHECK(ver.rc == 0 && has(ver.out, "Hermit version: 0.3.1") && has(ver.out, "hermitd: 9.8.7"));
     server.stop();
     {   // H2: hermitd unreachable
         const auto parsed = hermit::parse_args({L"--install", L"--name", L"ok-1", L"--accept-license"});
@@ -513,7 +513,7 @@ static int run() {
     auto down = ctl({L"--status"}, tok, port);
     CHECK(down.rc == 1 && has(down.err, std::to_string(port)));
     auto ver_down = ctl({L"--version"}, tok, port);                 // works without the service
-    CHECK(ver_down.rc == 0 && has(ver_down.out, "Hermit version: 0.3.0") && !has(ver_down.out, "hermitd"));
+    CHECK(ver_down.rc == 0 && has(ver_down.out, "Hermit version: 0.3.1") && !has(ver_down.out, "hermitd"));
 
     auto help = ctl({L"--help"}, {}, port);
     CHECK(help.rc == 0);
@@ -529,7 +529,7 @@ static int run() {
     auto pm = ctl({L"--path", L"-m", L"~/Windows/E/x"}, {}, port);
     CHECK(pm.rc == 0 && pm.out == "E:/x\n");
     auto pbad = ctl({L"--path", L"-w", L"/etc"}, {}, port);
-    CHECK(pbad.rc == 1 && has(pbad.err, "/etc is not shared with macOS; add it in Hermit Settings > Sharing") && pbad.out.empty());
+    CHECK(pbad.rc == 1 && has(pbad.err, "/etc is not shared with macOS; add it in Hermit Settings > Storage > Shared folders") && pbad.out.empty());
     auto punshared = ctl({L"--path", L"F:\\x"}, {}, port);                                   // F: is not shared
     CHECK(punshared.rc == 1 && has(punshared.err, "is not shared with macOS"));
     auto pu8 = ctl({L"--path", L"C:\\\u00fc"}, {}, port);

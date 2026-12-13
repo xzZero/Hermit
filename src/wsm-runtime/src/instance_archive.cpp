@@ -1,6 +1,7 @@
 #include "wsm/instance_archive.hpp"
 
 #include "wsm/macos_profile.hpp"
+#include "wsm/paths.hpp"
 #include "wsm/reims_args.hpp"
 #include "wsm/reims_runner.hpp"
 #include "wsm/ssh_private_key.hpp"
@@ -40,6 +41,11 @@ fs::path tar_exe() {
     const UINT n = GetSystemDirectoryW(sys, MAX_PATH);
     return fs::path(std::wstring(sys, n > 0 && n < MAX_PATH ? n : 0)) / "tar.exe";
 }
+
+// L-113: tar's -C and qemu-img can't use a folder whose files would pass MAX_PATH (neither is
+// long-path aware, and the policy is off by default); the archive itself is given as \\?\.
+constexpr size_t kLongestMember = 20;   // "hermit-instance.json"
+bool short_enough(const fs::path& dir) { return dir.native().size() + 1 + kLongestMember < MAX_PATH; }
 
 void remove_members(const fs::path& dir) {
     std::error_code ec;
@@ -156,7 +162,7 @@ bool extracted_members_ok(const fs::path& dir, std::string& err) {
 // bsdtar shows 'l' for a symlink and 'h' for a hard link).
 static bool archive_types_ok(const fs::path& tar, std::string& err) {
     std::string out;
-    if (!run_tar({"-tvf", tar.string()}, err, &out)) return false;
+    if (!run_tar({"-tvf", wsm::core::long_path(tar).string()}, err, &out)) return false;
     std::istringstream in(out);
     for (std::string l; std::getline(in, l);) {
         if (!l.empty() && l.back() == '\r') l.pop_back();
@@ -183,7 +189,7 @@ bool run_tar(const std::vector<std::string>& args, std::string& err, std::string
 
 bool list_archive(const fs::path& tar, std::vector<std::string>& members, std::string& err) {
     std::string out;
-    if (!run_tar({"-tf", tar.string()}, err, &out)) return false;
+    if (!run_tar({"-tf", wsm::core::long_path(tar).string()}, err, &out)) return false;
     members.clear();
     std::istringstream in(out);
     for (std::string l; std::getline(in, l);) {
@@ -196,10 +202,14 @@ bool list_archive(const fs::path& tar, std::vector<std::string>& members, std::s
 bool export_instance(const VmPaths& vm, std::string_view macos, const fs::path& file, const Compact& compact, std::string& err) {
     std::error_code ec;
     if (file.extension() != ".tar") { err = "The export file must end in .tar."; return false; }
-    if (!fs::is_directory(file.parent_path(), ec)) { err = "The export folder doesn't exist."; return false; }
-    if (fs::exists(file, ec)) { err = "The file already exists."; return false; }
-    // Staged next to the target, so the compacted disk lands on the drive that has room for it.
-    const fs::path stage = file.parent_path() / (".hermit-export-" + std::to_string(GetCurrentProcessId()) + "-" + vm.name);
+    if (!fs::is_directory(wsm::core::long_path(file.parent_path()), ec)) { err = "The export folder doesn't exist."; return false; }
+    if (fs::exists(wsm::core::long_path(file), ec)) { err = "The file already exists."; return false; }
+    // Staged next to the target, so the compacted disk lands on the drive that has room for it;
+    // in a folder above it when that one's path is too long for tar and qemu-img (L-113).
+    const std::string stage_name = ".hermit-export-" + std::to_string(GetCurrentProcessId()) + "-" + vm.name;
+    fs::path stage_in = file.parent_path();
+    while (!short_enough(stage_in / stage_name) && stage_in.has_relative_path()) stage_in = stage_in.parent_path();
+    const fs::path stage = stage_in / stage_name;
     if (fs::exists(stage, ec)) { err = "A previous export left " + stage.string() + "; remove it first."; return false; }
     fs::create_directories(stage, ec);
     bool ok = !ec && compact(vm.vm_dir() / "disk.qcow2", stage / "disk.qcow2", err);
@@ -208,10 +218,10 @@ bool export_instance(const VmPaths& vm, std::string_view macos, const fs::path& 
     if (ok) {
         std::ofstream(stage / "hermit-instance.json", std::ios::binary)
             << nlohmann::json{{"format", 1}, {"macos", std::string(macos)}, {"exported_from", vm.name}}.dump() << "\n";
-        const fs::path part = file.string() + ".part";
+        const fs::path part = wsm::core::long_path(fs::path(file).concat(L".part"));
         std::vector<std::string> args = {"-cf", part.string(), "-C", stage.string()};
         args.insert(args.end(), member_names().begin(), member_names().end());
-        ok = run_tar(args, err) && (fs::rename(part, file, ec), !ec);
+        ok = run_tar(args, err) && (fs::rename(part, wsm::core::long_path(file), ec), !ec);
         if (!ok) fs::remove(part, ec);
     }
     remove_members(stage);
@@ -228,12 +238,13 @@ std::string exported_macos(const fs::path& dir) {
 bool import_instance(const fs::path& file, std::string_view name, const fs::path& dir, const ImageInfo& info, int ssh_port,
                      std::string& err) {
     if (!valid_instance_name(name)) { err = "Invalid instance name."; return false; }
+    if (!short_enough(dir)) { err = "Choose a folder with a shorter path. macOS can't run from a folder this deep."; return false; }
     std::vector<std::string> members;
     if (!list_archive(file, members, err) || !archive_members_ok(members, err) || !archive_types_ok(file, err)) return false;
     std::error_code ec;
     if (fs::exists(dir, ec) && !fs::is_empty(dir, ec)) { err = "The folder " + dir.string() + " isn't empty."; return false; }
     fs::create_directories(dir, ec);
-    std::vector<std::string> args = {"-xf", file.string(), "-C", dir.string()};
+    std::vector<std::string> args = {"-xf", wsm::core::long_path(file).string(), "-C", dir.string()};
     args.insert(args.end(), member_names().begin(), member_names().end());
     if (ec || !run_tar(args, err) || !extracted_members_ok(dir, err)) { remove_members(dir); return false; }
     const auto meta = nlohmann::json::parse(read_text(dir / "hermit-instance.json"), nullptr, false);
