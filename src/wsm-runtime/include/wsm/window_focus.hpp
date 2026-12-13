@@ -65,6 +65,10 @@ inline GuestRaise parse_guest_raise(const std::string& out) {
 // After hmt-raise: without a raise the app is raised as before (`open -b`); the first "no
 // permission" also shows the Accessibility hint (hint_shown keeps it to once).
 struct RaiseFollowUp { bool open_app = false, hint = false; };
+// After "no permission" (at noperm_ms; 0: never) hmt-raise is not started again for 5 min: the app
+// is raised at once instead of after a 1-3 s helper start. Then it is asked again, in case the user
+// allowed it meanwhile.
+inline bool helper_due(int64_t noperm_ms, int64_t now) { return noperm_ms == 0 || now - noperm_ms >= 300000; }
 inline RaiseFollowUp raise_follow_up(GuestRaise r, bool& hint_shown) {
     if (r == GuestRaise::Raised) return {};
     const bool hint = r == GuestRaise::NoPermission && !std::exchange(hint_shown, true);

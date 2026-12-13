@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.1 (unreleased)
+
+User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
+
+### Fixes
+
+- Typing now reaches the Mac window that is in front on Windows when the app's windows are stacked
+  exactly on top of each other in macOS (for example Terminal restoring saved windows). Hermit
+  brings that window to the front with its helper `hmt-raise`, which needs a one-time
+  Accessibility permission in macOS; without it, Hermit raises the app as before and shows a
+  hint once. Switching quickly between two windows of the same app raises both.
+
 ## 0.3.0 (unreleased)
 
 First Hermit release: a fork of WSM 0.2.6 that runs macOS in QEMU with WHPX and shows Mac apps
@@ -36,11 +48,3 @@ in their own Windows windows. User notes: [docs/release/0.3.0-notes.md](docs/rel
 - Interop runs only a Microsoft-signed VS Code and Explorer, on checked paths.
 - File access for `hmt` is a switch the user turns on in macOS; Hermit never writes the macOS
   privacy database.
-
-### Fixes
-
-- Typing now reaches the Mac window that is in front on Windows when the app's windows are stacked
-  exactly on top of each other in macOS (for example Terminal restoring saved windows). Hermit
-  brings that window to the front with its helper `hmt-raise`, which needs a one-time
-  Accessibility permission in macOS; without it, Hermit raises the app as before and shows a
-  hint once. Switching quickly between two windows of the same app raises both.

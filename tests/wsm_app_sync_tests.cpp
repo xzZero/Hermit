@@ -164,6 +164,12 @@ int main() {
         CHECK(f.open_app && f.hint && hint_shown);
         f = raise_follow_up(GuestRaise::NoPermission, hint_shown);
         CHECK(f.open_app && !f.hint);
+        // After "no permission" the helper is skipped for 5 min (the app is raised at once, no 1-3 s
+        // helper start per switch); then it is asked again, in case the user allowed it meanwhile.
+        CHECK(helper_due(0, 1000));
+        CHECK(!helper_due(1000, 1000 + 1));
+        CHECK(!helper_due(1000, 1000 + 299999));
+        CHECK(helper_due(1000, 1000 + 300000));
         // A window raise runs through the same queue as an app raise; the newest wins.
         RaiseQueue<RaiseRequest> rq;
         CHECK(rq.request({"com.apple.Terminal", 2518, 57}));

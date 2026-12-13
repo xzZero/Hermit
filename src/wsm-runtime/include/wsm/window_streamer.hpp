@@ -434,6 +434,7 @@ private:
     std::mutex raise_mu_;
     RaiseQueue<RaiseRequest> raise_q_;
     bool raise_hint_shown_ = false;    // guarded by raise_mu_
+    int64_t raise_noperm_ms_ = 0;      // last "no permission" from hmt-raise (raise_mu_)
     bool raise_failure_logged_[2] = {};   // no permission, other failure: logged once each (raise_mu_)
     std::function<void(const std::wstring&, const std::wstring&)> on_notice_;
     std::atomic<uint32_t> suppressed_buttons_{0};

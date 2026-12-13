@@ -1363,12 +1363,14 @@ void WindowStreamer::request_raise(const std::string& bundle, uint32_t pid, uint
     std::thread([this] {
         for (;;) {
             std::optional<RaiseRequest> next;
+            bool due = false;
             {
                 std::lock_guard<std::mutex> lk(raise_mu_);
                 next = raise_q_.next();
+                due = helper_due(raise_noperm_ms_, now_ms());
             }
             if (!next) return;
-            if (next->wid && raise_window(*next)) continue;   // raised: no `open -b`
+            if (next->wid && due && raise_window(*next)) continue;   // raised: no `open -b`
             quick(gui_open_command(next->bundle), nullptr, 15000);
         }
     }).detach();
@@ -1388,6 +1390,7 @@ bool WindowStreamer::raise_window(const RaiseRequest& r) {
         // Shown once per Hermit data folder, also across restarts.
         if (!raise_hint_shown_) raise_hint_shown_ = std::filesystem::exists(marker);
         follow = raise_follow_up(result, raise_hint_shown_);
+        raise_noperm_ms_ = result == GuestRaise::NoPermission ? now_ms() : 0;
         if (result != GuestRaise::Raised) log = !std::exchange(raise_failure_logged_[result == GuestRaise::NoPermission ? 0 : 1], true);
     }
     if (log) {
