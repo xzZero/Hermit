@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.4 (unreleased)
+
+User notes: [docs/release/0.3.4-notes.md](docs/release/0.3.4-notes.md).
+
+### Build
+
+- `packaging\release-local.ps1`: `-ReimsSource`, `-InnoDir`, `-Strip` and `-Bash` have no
+  machine-specific default any more; each is required and checked before `-OutDir` is created.
+
 ## 0.3.2 (unreleased)
 
 User notes: [docs/release/0.3.2-notes.md](docs/release/0.3.2-notes.md).
