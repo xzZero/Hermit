@@ -119,12 +119,19 @@ try {
     }
 
     # $fails: the check names (FAIL line prefixes) that must fail; none means every check passes.
-    function Expect([string]$name, [string]$dir, [string[]]$fails = @(), [string]$tag = "v$good", [string]$mustNotPrint = '', [string[]]$known = @(), [string]$pinFile = 'bin\lib.dll') {
+    # $ci: the CI variable verify-release.ps1 sees (none by default, so a CI runner without
+    # innoextract still skips the fake installer); with -noInnoextract, PATH has only Windows.
+    function Expect([string]$name, [string]$dir, [string[]]$fails = @(), [string]$tag = "v$good", [string]$mustNotPrint = '', [string[]]$known = @(), [string]$pinFile = 'bin\lib.dll', [string]$ci = '', [switch]$noInnoextract) {
         $ErrorActionPreference = 'Continue'
         Set-Content -LiteralPath $pinsFile -Encoding ASCII -Value ("@{ '$pinFile' = @(" + (($known | ForEach-Object { "'$_'" }) -join ', ') + ') }')
-        $text = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $copy 'verify-release.ps1') `
-            -Dir $dir -Tag $tag 2>&1 | Out-String
-        $code = $LASTEXITCODE
+        $saved = $env:CI, $env:PATH
+        $env:CI = $ci
+        if ($noInnoextract) { $env:PATH = "$env:SystemRoot\System32\WindowsPowerShell\v1.0;$env:SystemRoot\System32;$env:SystemRoot" }
+        try {
+            $text = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $copy 'verify-release.ps1') `
+                -Dir $dir -Tag $tag 2>&1 | Out-String
+            $code = $LASTEXITCODE
+        } finally { $env:CI, $env:PATH = $saved }
         $failed = @([regex]::Matches($text, '(?m)^FAIL (\w+)') | ForEach-Object { $_.Groups[1].Value })
         $ok = (($failed | Sort-Object) -join ',') -eq (($fails | Sort-Object) -join ',') -and $code -eq [int][bool]$fails.Count
         if ($mustNotPrint -and $text.Contains($mustNotPrint)) { $ok = $false }
@@ -133,6 +140,8 @@ try {
 
     $goodDir = New-Release 'good'
     Expect 'good release passes' $goodDir
+    # On CI the installer is always unpacked: no innoextract there fails instead of skipping.
+    Expect 'CI without innoextract fails the installer check' $goodDir @('installer') -ci 'true' -noInnoextract
     # A2-7 L1: the old test overrides are gone, so a run with one never passes.
     foreach ($o in @('-Manifest', $manifest), @('-KnownKeySha256', ('0' * 64)), @('-Msys2Lock', $msys2Lock)) {
         & { $ErrorActionPreference = 'Continue'
