@@ -58,13 +58,21 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 Name: "{autoprograms}\Hermit"; Filename: "{app}\bin\HermitManager.exe"; WorkingDir: "{app}\bin"
 Name: "{autodesktop}\Hermit"; Filename: "{app}\bin\HermitManager.exe"; WorkingDir: "{app}\bin"; Tasks: desktopicon
 [Run]
-Filename: "{app}\bin\HermitManager.exe"; Description: "Launch Hermit"; Flags: nowait postinstall skipifsilent unchecked
+Filename: "{app}\bin\HermitManager.exe"; Description: "Launch Hermit"; Flags: nowait postinstall skipifsilent unchecked; Check: not FromHermitUpdate
+; Started by Hermit's updater (/HERMITUPDATE=1): Hermit was running, so open it again by default.
+Filename: "{app}\bin\HermitManager.exe"; Description: "Launch Hermit"; Flags: nowait postinstall skipifsilent; Check: FromHermitUpdate
 #endif
 
 [Code]
 var
   ConfirmedDirectory: String;
   RegisteredDirectory: String;
+
+// Hermit's updater starts the installer with /HERMITUPDATE=1 (src/wsm-runtime/src/updater.cpp).
+function FromHermitUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:HERMITUPDATE|0}') = '1';
+end;
 
 function NormalPath(Path: String): String;
 begin

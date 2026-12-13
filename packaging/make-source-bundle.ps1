@@ -119,9 +119,11 @@ $lines += @(
     'metal2vulkan code linked in) is built from these archives and patches by Hermit scripts/build-qemu-reims.sh',
     '(pins in scripts/reims-pins.env, MSYS2 CLANG64 per scripts/msys2-clang64.lock) on the GitHub runner,',
     '.github/workflows/qemu-build.yml run 48134125829; packaging/qemu-manifest.json pins the result.',
-    'Not rebuilt by Hermit, copied from the published WSM-Setup-0.2.6.exe: reims-ctl.exe and reims-util.exe',
-    '(until L-810; WSM records them as built from the reims-vgpu 3731afd and reims-util 7867384c archives above,',
-    'L-803, L-804) and runtime\reims-ctl\prebuilt (the GPU option ROM and the macOS GPU kexts).'
+    'reims-ctl.exe and reims-util.exe are built by the same script from the reims-vgpu 3731afd (with its',
+    'reims-ctl patches) and reims-util 7867384c archives above, on the same runner (L-810); release.yml pins them.',
+    'runtime\reims-ctl\prebuilt (the GPU option ROM and the macOS GPU kexts) is not built by Hermit: it is',
+    'reims-vgpu 3731afd''s own prebuilt files (firmware/prebuilt, guest/prebuilt in its archive above; their',
+    'sources are firmware/ and guest/ there, built on a Mac).'
 )
 Set-Content -LiteralPath "$stage\SOURCES.txt" -Value $lines -Encoding ASCII
 

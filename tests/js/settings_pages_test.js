@@ -13,6 +13,7 @@ function world(over = {}) {
     vm: "ready", theme: { theme: "system", accent: "system", accent_system: "#0078d4" },
     exclude: "5432", forwards: [3000, 5432], rules: [], posts: [], jobs: {}, nextJob: 1,
     storage: null, disk: null,
+    update: { current: "0.3.0", latest: "", available: false, auto_check: true, prereleases: true, checked_at: 0, error: "" },
     resources: { cpus: 4, memory_mib: 5120, host_cpus: 6, host_mib: 16384, max_cpus: 6, max_mib: 10240, running: true, host_commit_free_mib: 7000 },
     ...over,
   };
@@ -37,7 +38,10 @@ function world(over = {}) {
     if (path === "/api/settings/hermitconfig" && init.method === "POST") { if (body.key === "network.excludePorts") s.exclude = body.value; return reply({ ok: true, applies: "restart" }); }
     if (path === "/api/settings/hermitconfig")
       return reply({ path: "x", values: { "network.excludePorts": s.exclude, "network.localhostForwarding": true, "proxy.mode": "auto" }, interop_allow: [], warnings: [], applies: {} });
-    if (path === "/api/update/status") return reply({ current: "0.3.0", error: "Updates are disabled in this build." });
+    if (path === "/api/update/status") return reply(s.update);
+    if (path === "/api/update/skip") { s.update = { ...s.update, available: false, latest: "", skipped: body.version }; return reply({ ok: true }); }
+    if (path === "/api/update/settings") { Object.assign(s.update, body); return reply({ ok: true }); }
+    if (path === "/api/update/install") return job({ ok: false, error: "The downloaded installer doesn't match the checksum published with Hermit 0.3.1. It was deleted and not run." });
     if (path === "/api/instances") return reply({ default: "hermit-default", instances: [
       { name: "hermit-default", state: "running", macos: "tahoe", macos_name: "macOS Tahoe", macos_version: 26, ready: true },
       { name: "work", state: "stopped", macos: "sonoma", macos_name: "macOS Sonoma", macos_version: 14, ready: true },
@@ -102,10 +106,27 @@ function world(over = {}) {
     check(root2.dataset.style === "fluent" && sel2.value === "fluent", "no style field means fluent: " + root2.dataset.style);
   }
 
-  // ---- updates disabled: the note replaces Check and Automatic ----
+  // ---- updates (L-115): on by default; a newer version shows the banner ----
   await w.ctx.refreshUpdate(); await settle();
-  check($("update-note").textContent === "Updates are turned off in this build. Install new versions by hand.", "updates note: " + $("update-note").textContent);
-  check($("update-action").hidden === true && $("update-auto-row").hidden === true, "update controls hidden");
+  check($("update-note").textContent === "Checks for updates once a day.", "updates note: " + $("update-note").textContent);
+  check($("update-action").hidden === false && $("update-action").textContent === "Check for updates", "check button");
+  check($("update-auto").getAttribute("aria-checked") === "true" && $("update-pre").getAttribute("aria-checked") === "true", "update switches on");
+  check($("update-banner").hidden === true, "no banner without an update");
+  await $("update-pre").click(); await settle();
+  check(s.posts.some((p) => p.path === "/api/update/settings" && p.body.prereleases === false), "pre-releases off posted");
+  check($("update-pre").getAttribute("aria-checked") === "false", "pre-releases switch off");
+  Object.assign(s.update, { available: true, latest: "0.3.1-rc1", tag: "v0.3.1-rc1", prereleases: true });
+  await w.ctx.refreshUpdate(); await settle();
+  check($("update-banner").hidden === false && $("update-banner-text").textContent === "Hermit 0.3.1-rc1 is available.", "banner: " + $("update-banner-text").textContent);
+  check($("update-notes").href === "https://github.com/xzZero/Hermit/releases/tag/v0.3.1-rc1", "notes link: " + $("update-notes").href);
+  let asked = "";
+  w.ctx.confirm = (m) => { asked = m; return true; };
+  await $("update-install").click(); await settle();
+  check(/not code-signed/.test(asked) && /SmartScreen/.test(asked) && /checksum/.test(asked), "install confirm text: " + asked);
+  check(s.posts.some((p) => p.path === "/api/update/install"), "install posted");
+  await $("update-skip").click(); await settle();
+  check(s.posts.some((p) => p.path === "/api/update/skip" && p.body.version === "0.3.1-rc1"), "skip posted");
+  check($("update-banner").hidden === true, "banner gone after skip");
 
   // ---- ports (UI-6): forwarded and excluded ports, a switch edits excludePorts ----
   w.ctx.location.hash = "#settings/ports"; fire(w.ctx, "hashchange"); await settle();

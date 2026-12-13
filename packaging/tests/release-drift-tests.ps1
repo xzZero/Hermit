@@ -19,24 +19,24 @@ if (-not $Script) { $Script = Join-Path $repo 'packaging\release-local.ps1' }
 $map = @(
     @{ Name = 'Check out source'; Sha = '174c502be386f008'; Both = @()
        Why = 'git archive of -Commit into the output folder, not actions/checkout' }
-    @{ Name = 'Resolve version'; Sha = '790bc32c38df7916'
+    @{ Name = 'Resolve version'; Sha = '672870485d587e2a'
        Both = @("'project\(Hermit VERSION ([0-9.]+)'", "-notmatch '^[0-9A-Za-z][0-9A-Za-z._-]*$'", '$v -ne $cmake -and -not $v.StartsWith("$cmake-")')
        Why = '-Version instead of the tag or dispatch input' }
     @{ Name = 'Obtain pinned WebView2 SDK'; Sha = '0c2872a6ca1a43d9'; Both = @('fetch-webview2.ps1')
        Why = 'Windows PowerShell 5.1 instead of pwsh; destination inside the export' }
-    @{ Name = 'Configure'; Sha = '5f6728b866dbf4da'; Both = @('-G "Visual Studio 17 2022" -A x64 -DWSM_REQUIRE_BASH_TESTS=ON', '-DWSM_VERSION_LABEL=')
+    @{ Name = 'Configure'; Sha = '0c759ed1c8f5dae7'; Both = @('-G "Visual Studio 17 2022" -A x64 -DWSM_REQUIRE_BASH_TESTS=ON -DHERMIT_REQUIRE_RELEASE_KEY=ON', '-DWSM_VERSION_LABEL=')
        Why = 'build folder in the output folder; WSM_TEST_BASH names this PC''s bash' }
     @{ Name = 'Build native targets'; Sha = 'e92991e7bdf56f79'; Both = @('--config Release --parallel')
        Why = '--parallel -Jobs at below-normal priority' }
     @{ Name = 'Run headless tests'; Sha = 'd4fae96e7e2f7c15'; Both = @('-C Release --output-on-failure')
        Why = 'the full ctest suite, a superset of the -R subset' }
-    @{ Name = 'Build patched QEMU'; Sha = '0ea9023fbe81330f'; Both = @()
-       Why = 'no rebuild: by the manifest provenance, a runner pin''s artifact (-QemuArtifact, a source run, SHA256SUMS checked) or a local pin''s staged folder (-QemuDir, local only); qemu-gate checked' }
-    @{ Name = 'Fetch WSM 0.2.6 reims-ctl, reims-util and GPU files'; Sha = '503b5a74343f8672'
-       Both = @('cache\cargo\bin\reims-ctl.exe', 'cache\cargo\bin\reims-util.exe', 'runtime\reims-ctl\prebuilt',
-                '79a79f524fa8518e195ebea930b3709f3185969501c05bf602894b9533e925f2',
+    @{ Name = 'Build patched QEMU, reims-ctl and reims-util'; Sha = 'f323071fa3306798'; Both = @()
+       Why = 'no rebuild: by the manifest provenance, a runner pin''s artifact (-QemuArtifact, a source run, SHA256SUMS checked) or a local pin''s staged folder (-QemuDir, local only); qemu-gate checked; reims-ctl and reims-util come from -ReimsTools in the next step' }
+    @{ Name = 'Take reims-ctl, reims-util and GPU files'; Sha = '5a06214a3d141bb4'
+       Both = @('cache\cargo\bin\reims-ctl.exe', 'cache\cargo\bin\reims-util.exe', 'runtime\reims-ctl\prebuilt', 'kexts-4e1da2170113256f',
+                '528b49e98b9ab19585d6bebfc5d463d0cace644dbd60eb6e7766e54f8c0f3d57',
 
-                '3069ea17058fbfa80910221ff46cdd385ab5f79170e39e46c6f6e7bbb010175a',
+                '6428f485e362fc7522b7f33def9e5aebf46263bc8713fea331a0a98a1acbb677',
 
                 '749434f87f562895548f60681cd4cd8bf6cc0d0e967ac2fea297674426709161',
 
@@ -51,7 +51,7 @@ $map = @(
                 '7b78d915fab4d36e6cdb3f40aa2a6c1e7224f30158ee879af23451d2e6969992',
 
                 '90d8327eb2243b820dd90ce29e4be79a80516f3e6341137b76e9b575ea3d10eb')
-       Why = 'the approved read-only WSM 0.2.6 copy instead of the inputs-wsm-0.2.6 zip; the same per-file pins (L-811)' }
+       Why = 'reims-ctl and reims-util from -ReimsTools (a qemu-build.yml reims-tools artifact), the ROM and kexts from the approved read-only WSM 0.2.6 copy (L-811) instead of reims-vgpu''s prebuilt folders; the same per-file pins' }
     @{ Name = 'Install Inno Setup (pinned)'; Sha = 'ad960d6c99d1c2c3'; Both = @('ISCC.exe')
        Why = 'the pinned per-user copy (ISCC.exe, ISCmplr.dll, ISPP.dll SHA-256), not a silent install' }
     @{ Name = 'Make GPL source bundle'; Sha = 'e88bb5739f8bec9a'; Both = @('make-source-bundle.ps1', '-Version')
@@ -64,16 +64,15 @@ $map = @(
        Why = 'also copies the four assets to assets\' }
     @{ Name = 'Verify release assets'; Sha = '906870e4efee78d8'; Both = @('verify-release.ps1', '-Dir', '-Tag')
        Why = 'the assets folder in the output folder' }
-    @{ Name = 'Create draft release'; Sha = 'e37d179f8c4b1652'
+    @{ Name = 'Create draft release'; Sha = 'f79e26d46a4e1a01'
        Both = @('gh release create', '--draft', '--prerelease', '--target', '--title', 'Hermit-$v-gpl-sources.zip is the corresponding source')
        Why = 'prints the command; never uploads' }
 )
 # Steps only the local script has.
 $localOnly = @()
-# release.yml env values release-local.ps1 must carry unchanged. WSM_SETUP_URL is not mirrored:
-# no installer is downloaded (L-811), and WSM_SETUP_SHA256 names the installer the copy came from.
-$pinnedEnv = @('INNO_SETUP_URL', 'INNO_SETUP_SHA256', 'WSM_SETUP_SHA256')
-$knownEnv = @('WSM_SETUP_URL') + $pinnedEnv
+# release.yml env values release-local.ps1 must carry unchanged.
+$pinnedEnv = @('INNO_SETUP_URL', 'INNO_SETUP_SHA256')
+$knownEnv = $pinnedEnv
 
 function Get-StepSha([string[]]$lines) {
     $text = (@($lines | ForEach-Object { $_.TrimEnd() } | Where-Object { $_ -and -not $_.TrimStart().StartsWith('#') }) -join "`n")
@@ -95,8 +94,13 @@ function Split-Steps([string[]]$lines, [string]$start, [string]$end) {
 
 # Every difference between the workflow and the script, as strings; none = in step.
 function Get-Drift([string[]]$yml, [string[]]$ps) {
-    # release.yml: steps are list items at 6 spaces under jobs.release.steps (the only job).
-    $ymlSteps = Split-Steps ($yml | Select-Object -Skip (@($yml).IndexOf((@($yml) -match '^    steps:\s*$')[0]) + 1)) '^      - (?:name: *(.+)|.*)$'
+    # release.yml: steps are list items at 6 spaces under jobs.release.steps, up to the next job.
+    # The sign job (L-115) has no local mirror: release-local.ps1 holds no signing key and prints
+    # the offline signing commands instead.
+    $rest = @($yml | Select-Object -Skip (@($yml).IndexOf((@($yml) -match '^    steps:\s*$')[0]) + 1))
+    $endAt = 0
+    while ($endAt -lt $rest.Count -and $rest[$endAt] -notmatch '^ ?\S|^  \S') { $endAt++ }
+    $ymlSteps = Split-Steps @($rest | Select-Object -First $endAt) '^      - (?:name: *(.+)|.*)$'
     $psSteps = Split-Steps $ps "^Step '([^']+)'"
     $ymlNames = @($ymlSteps | ForEach-Object { $_.Name })
     $mapNames = @($map | ForEach-Object { $_.Name })
@@ -152,11 +156,11 @@ function Plant([string]$name, [string[]]$y, [string[]]$p, [string]$expect) {
     Check "planted: $name is caught" (@($d | Where-Object { $_ -match $expect }).Count -gt 0) $d
 }
 $ymlText = $yml -join "`n"; $psText = $ps -join "`n"
-Plant 'a new release.yml step' (($ymlText + "`n`n      - name: Sign installer`n        run: signtool sign x") -split "`n") $ps 'Sign installer'
+Plant 'a new release.yml step' (($ymlText.Replace("      - name: Create draft release", "      - name: Sign installer`n        run: signtool sign x`n`n      - name: Create draft release")) -split "`n") $ps 'Sign installer'
 Plant 'a changed release.yml step' (($ymlText.Replace('-A x64 -DWSM', '-A arm64 -DWSM')) -split "`n") $ps "'Configure' changed"
 Plant 'a new Inno Setup SHA-256' (($ymlText -replace 'INNO_SETUP_SHA256: [0-9a-f]+', ('INNO_SETUP_SHA256: ' + ('0' * 64))) -split "`n") $ps 'INNO_SETUP_SHA256'
 Plant 'a new release.yml env pin' (($ymlText.Replace("`nenv:`n", "`nenv:`n  SIGN_CERT_SHA1: abc`n")) -split "`n") $ps 'SIGN_CERT_SHA1'
-Plant 'a changed reims-ctl pin in release.yml' (($ymlText.Replace('79a79f524fa8518e', ('0' * 16))) -split "`n") $ps 'no longer has: 79a79f52'
+Plant 'a changed reims-ctl pin in release.yml' (($ymlText.Replace('528b49e98b9ab195', ('0' * 16))) -split "`n") $ps ('no longer has: ' + '528b49e9')
 Plant 'a dropped asset in the local checksums' $yml (($psText.Replace(', "Hermit-$v-gpl-sources.zip"' + "`n", "`n")) -split "`n") 'lacks: \$files'
 Plant 'a missing local step' $yml (($psText.Replace("Step 'Configure'", '# Configure')) -split "`n") "lacks step 'Configure'"
 Plant 'an unmirrored local step' $yml (($psText + "`nStep 'Upload'") -split "`n") "'Upload' mirrors no"

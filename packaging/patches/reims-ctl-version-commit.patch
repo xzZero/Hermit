@@ -1,0 +1,14 @@
+diff --git a/crates/reims-ctl/src/cli.rs b/crates/reims-ctl/src/cli.rs
+index 905ddae..2768f9b 100644
+--- a/crates/reims-ctl/src/cli.rs
++++ b/crates/reims-ctl/src/cli.rs
+@@ -21,7 +21,8 @@ const AFTER_HELP: &str = if cfg!(windows) {
+ #[derive(Parser)]
+ #[command(
+     name = "reims-ctl",
+-    version,
++    // The commit it was built from, which the build passes as REIMS_CTL_COMMIT (Hermit).
++    version = concat!(env!("CARGO_PKG_VERSION"), " (", env!("REIMS_CTL_COMMIT"), ")"),
+     about = "Create, boot and manage macOS VMs on QEMU with reims-vgpu",
+     long_about = "Create, boot and manage macOS VMs on QEMU with reims-vgpu.\n\n\
+         Run with no command for the interactive interface. Every option takes its value as \
