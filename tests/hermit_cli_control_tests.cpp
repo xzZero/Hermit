@@ -529,7 +529,7 @@ static int run() {
     auto pm = ctl({L"--path", L"-m", L"~/Windows/E/x"}, {}, port);
     CHECK(pm.rc == 0 && pm.out == "E:/x\n");
     auto pbad = ctl({L"--path", L"-w", L"/etc"}, {}, port);
-    CHECK(pbad.rc == 1 && has(pbad.err, "/etc is not shared with macOS; add it in Hermit Settings > Sharing") && pbad.out.empty());
+    CHECK(pbad.rc == 1 && has(pbad.err, "/etc is not shared with macOS; add it in Hermit Settings > Storage > Shared folders") && pbad.out.empty());
     auto punshared = ctl({L"--path", L"F:\\x"}, {}, port);                                   // F: is not shared
     CHECK(punshared.rc == 1 && has(punshared.err, "is not shared with macOS"));
     auto pu8 = ctl({L"--path", L"C:\\\u00fc"}, {}, port);
