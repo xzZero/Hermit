@@ -1,4 +1,5 @@
 #include "wsm/child_processes.hpp"
+#include "wsm/log_file.hpp"
 #include "wsm/product.hpp"
 #include "wsm/window_streamer.hpp"
 #include "wsm/resource_change.hpp"
@@ -258,7 +259,13 @@ uint64_t fnv1a(const uint8_t* d, size_t n, uint64_t h = 1469598103934665603ull) 
 } // namespace
 
 WindowStreamer::WindowStreamer(compositor::RootlessCompositor& compositor, std::string wsm_root)
-    : compositor_(compositor), root_(std::move(wsm_root)) {
+    : compositor_(compositor), root_(std::move(wsm_root)),
+      // After stop() quick() fails at once, so helpers end soon; one still in a long guest_exec or
+      // scp is not waited for past 60 s (hermitd itself never destroys its streamer: TD-14).
+      bg_(std::chrono::seconds(60), [this](size_t left) {
+          append_log(root_ + "\\logs\\runtime.log", "error: " + std::to_string(left) +
+                     " streamer helper(s) still running 60 s after stop; Hermit exits instead of freeing them\n");
+      }) {
     // The per-frame screendump goes to %TEMP% (normally the system SSD), never to the drive
     // holding the runtime, so frame captures don't compete with macOS's own disk reads.
     char tmp[MAX_PATH] = {};
@@ -361,12 +368,26 @@ int WindowStreamer::quick(const std::string& command, std::string* out, uint32_t
     if (counts_as_activity) last_activity_ms_.store(now_ms());
     std::lock_guard<std::mutex> lk(sh_mu_);
     for (int attempt = 0; attempt < 2; ++attempt) {
+        if (stopped_.load()) return -1;   // after stop() no new shell starts
         if (!sh_proc_ || WaitForSingleObject(static_cast<HANDLE>(sh_proc_), 0) == WAIT_OBJECT_0) {
-            if (sh_proc_) { CloseHandle(static_cast<HANDLE>(sh_in_)); CloseHandle(static_cast<HANDLE>(sh_out_)); CloseHandle(static_cast<HANDLE>(sh_proc_)); }
-            sh_proc_ = sh_in_ = sh_out_ = nullptr;
+            if (sh_proc_) {
+                void* old = nullptr;
+                { std::lock_guard<std::mutex> lock(handle_mu_); old = sh_proc_; sh_proc_ = nullptr; }   // stop() no longer sees it
+                CloseHandle(static_cast<HANDLE>(sh_in_)); CloseHandle(static_cast<HANDLE>(sh_out_)); CloseHandle(static_cast<HANDLE>(old));
+            }
+            sh_in_ = sh_out_ = nullptr;
             Proc p;
             if (!spawn(ssh_base() + quote_arg("exec /bin/zsh -s"), p)) return -1;
-            sh_proc_ = p.process; sh_in_ = p.in_w; sh_out_ = p.out_r;
+            {
+                std::lock_guard<std::mutex> lock(handle_mu_);
+                if (stopped_.load()) {   // stop() ran during spawn and could not see this shell
+                    TerminateProcess(p.process, 0);
+                    close_proc(p);
+                    return -1;
+                }
+                sh_proc_ = p.process;
+            }
+            sh_in_ = p.in_w; sh_out_ = p.out_r;
         }
         std::string line = command + " 2>&1; echo \"__WSM_RC__ $?\"\n";
         DWORD wr = 0;
@@ -776,6 +797,12 @@ void WindowStreamer::start() {
 }
 
 void WindowStreamer::stop() {
+    {
+        // The shared shell: quick() publishes and clears it under handle_mu_ (it may run before start()).
+        std::lock_guard<std::mutex> lock(handle_mu_);
+        stopped_.store(true);
+        if (sh_proc_) TerminateProcess(static_cast<HANDLE>(sh_proc_), 0);
+    }
     if (!running_.exchange(false)) return;
     {
         // Interrupt, never close: each loop closes its own handle after clearing the field.
@@ -785,7 +812,6 @@ void WindowStreamer::stop() {
             shutdown(static_cast<SOCKET>(sock), SD_BOTH);
     }
     in_cv_.notify_all();
-    if (sh_proc_) TerminateProcess(static_cast<HANDLE>(sh_proc_), 0);
     if (vnc_thread_.joinable()) vnc_thread_.join();
     if (watch_thread_.joinable()) watch_thread_.join();
     if (capture_thread_.joinable()) capture_thread_.join();

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.4 (unreleased)
+
+User notes: [docs/release/0.3.4-notes.md](docs/release/0.3.4-notes.md).
+
+### Fixes
+
+- Window streamer: `stop()` terminates the shared guest shell under `handle_mu_` (it read the handle
+  without a lock while `quick()` could replace it), and `quick()` starts no new shell after `stop()`.
+  The wait for detached helpers at destruction is bounded (60 s): past it Hermit logs the count to
+  `logs\runtime.log` and exits instead of freeing the streamer under them.
+
 ## 0.3.2 (unreleased)
 
 User notes: [docs/release/0.3.2-notes.md](docs/release/0.3.2-notes.md).

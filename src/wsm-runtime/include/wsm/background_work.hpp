@@ -2,6 +2,8 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <mutex>
 #include <thread>
@@ -10,8 +12,9 @@
 namespace wsm::runtime {
 // Detached helper threads whose work uses their owner (they capture `this`). Make it the owner's
 // last member: it is destroyed first and waits until every helper has returned, so none runs on
-// a destroyed owner. A helper may start more helpers. The wait has no time bound on purpose
-// (a timeout would bring the use after free back): helpers must end once the owner is stopped.
+// a destroyed owner. A helper may start more helpers; they must end once the owner is stopped.
+// The wait is bounded: past `limit`, on_timeout gets the number still running and the process
+// ends with kStuckExitCode. Returning would free the owner under them (a use after free).
 class BackgroundWork {
 public:
     static constexpr int kStuckExitCode = 70;
@@ -22,7 +25,12 @@ public:
     BackgroundWork& operator=(const BackgroundWork&) = delete;
     ~BackgroundWork() {
         std::unique_lock<std::mutex> lk(mu_);
-        idle_.wait(lk, [this] { return count_ == 0; });
+        if (idle_.wait_for(lk, limit_, [this] { return count_ == 0; })) return;
+        const size_t left = count_;
+        lk.unlock();
+        if (on_timeout_) on_timeout_(left);
+        std::fflush(nullptr);
+        std::_Exit(kStuckExitCode);   // no destructors or atexit handlers: nothing frees what helpers use
     }
     template <class F> void run(F&& f) {
         {

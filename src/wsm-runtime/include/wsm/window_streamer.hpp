@@ -426,7 +426,8 @@ private:
     std::mutex clip_mu_;
     std::string last_clip_;
     std::mutex sh_mu_;
-    void* sh_proc_ = nullptr;   // persistent ssh + zsh -s
+    void* sh_proc_ = nullptr;   // persistent ssh + zsh -s; set and cleared under sh_mu_ and handle_mu_, terminated by stop()
+    std::atomic<bool> stopped_{false};   // stop() ran: quick() starts no shell (handle_mu_ when set)
     void* sh_in_ = nullptr;
     void* sh_out_ = nullptr;
     std::atomic<int64_t> last_raise_ms_{0};
