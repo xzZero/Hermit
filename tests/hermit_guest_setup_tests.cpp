@@ -103,6 +103,11 @@ int main() {
     CHECK(files->raise.find("(a.NSFilePosixPermissions & 0o022) === 0") != std::string::npos);
     CHECK(files->raise.find("rootOnly(") < files->raise.find("stringWithContentsOfFileEncodingError"));
     CHECK(files->raise.find("raise(reqDir, req)") != std::string::npos);
+    // The AXWindows list reaches JXA as a JS array on Tahoe (objectAtIndex is undefined there; owner
+    // VM run 2026-12-13) or as an NSArray: both become a JS array before an element is used.
+    CHECK(files->raise.find("if (Array.isArray(x)) return x;") != std::string::npos);
+    CHECK(files->raise.find("list.push(x.objectAtIndex(j))") != std::string::npos);
+    CHECK(files->raise.find("wins.objectAtIndex") == std::string::npos && files->raise.find("wins.count") == std::string::npos);
     CHECK(files->raise.find("'/Library/Caches/Hermit/'") != std::string::npos);
     // The warm-up start after a build opens hmt-raise as the macOS user, not as root (the root part
     // of the setup runs as root, so $(id -u) would be 0).
