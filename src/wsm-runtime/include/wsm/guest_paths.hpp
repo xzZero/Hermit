@@ -91,10 +91,13 @@ inline std::vector<Share> parse_share_table(const std::string& text) {
 }
 
 // C:\a\b inside a share -> /Volumes/<share name>/<rest> (C2's links; drive roots are named by
-// their letter, so C:\a stays /Volumes/C/a). nullopt: UNC, \\?\, drive-relative or relative,
-// ".", "..", ':' or control characters, or outside every share. The share match is P1's
-// share_guest_path: the longest matching share root, without case.
-inline std::optional<std::string> windows_to_guest(const std::vector<Share>& shares, const std::wstring& win) {
+// their letter, so C:\a stays /Volumes/C/a). \\?\C:\a\b, the long-path form (L-113), maps
+// as C:\a\b. nullopt: UNC (\\?\UNC\ too), \\.\, drive-relative or relative, ".", "..", ':' or
+// control characters, or outside every share. The share match is P1's share_guest_path: the
+// longest matching share root, without case.
+inline std::optional<std::string> windows_to_guest(const std::vector<Share>& shares, const std::wstring& given) {
+    const bool extended = given.size() >= 7 && given.compare(0, 4, L"\\\\?\\") == 0 && given[5] == L':' && given[6] == L'\\';
+    const std::wstring win = extended ? given.substr(4) : given;
     if (win.size() < 3 || win[1] != L':' || (win[2] != L'\\' && win[2] != L'/')) return std::nullopt;
     wchar_t letter = win[0];
     if (letter >= L'a' && letter <= L'z') letter = static_cast<wchar_t>(letter - L'a' + L'A');

@@ -84,7 +84,7 @@ static int keys() {
     CHECK(vk_to_qcode(VK_MEDIA_PLAY_PAUSE) == "audioplay");
     CHECK(vk_to_qcode(VK_MEDIA_NEXT_TRACK) == "audionext");
     CHECK(vk_to_qcode(VK_MEDIA_PREV_TRACK) == "audioprev");
-    CHECK(vk_to_qcode(VK_APPS) == "menu");
+    CHECK(vk_to_qcode(VK_APPS) == "compose");   // L-601: the PC Application key (KEY_COMPOSE)
     CHECK(vk_to_qcode(VK_SNAPSHOT) == "print");
     CHECK(vk_to_qcode(VK_SCROLL) == "scroll_lock");
     CHECK(vk_to_qcode(VK_PAUSE) == "pause");

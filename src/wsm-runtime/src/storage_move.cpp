@@ -1,5 +1,6 @@
 #include "wsm/storage_move.hpp"
 
+#include "wsm/paths.hpp"
 #include "wsm/runtime_storage.hpp"
 #include "wsm/share_policy.hpp"
 #include "wsm/vm_paths.hpp"
@@ -31,7 +32,10 @@ std::string u8(const fs::path& p) {
 }
 fs::path from_u8(const std::string& s) { return fs::path(std::u8string(s.begin(), s.end())); }
 
-DWORD attrs_of(const fs::path& p) { return GetFileAttributesW(p.c_str()); }
+// L-113: what every file API here is given, so a storage folder may be deeper than MAX_PATH.
+fs::path lp(const fs::path& p) { return wsm::core::long_path(p); }
+
+DWORD attrs_of(const fs::path& p) { return GetFileAttributesW(lp(p).c_str()); }
 bool is_link(const fs::path& p) {
     const DWORD a = attrs_of(p);
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_REPARSE_POINT);
@@ -50,7 +54,7 @@ bool same_or_under(const fs::path& a, const fs::path& b) {
 
 // Where a junction leads (its final path), or the path itself for a real folder.
 fs::path final_path(const fs::path& p) {
-    HANDLE h = CreateFileW(p.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+    HANDLE h = CreateFileW(lp(p).c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
                            FILE_FLAG_BACKUP_SEMANTICS, nullptr);
     if (h == INVALID_HANDLE_VALUE) return p;
     std::wstring out(32768, L'\0');
@@ -119,7 +123,7 @@ struct Handle {
 // running QEMU, and a link's target is not ours to copy).
 void walk(const fs::path& base, const fs::path& rel, json& files, json& dirs) {
     WIN32_FIND_DATAW d;
-    HANDLE h = FindFirstFileW((base / rel / L"*").c_str(), &d);
+    HANDLE h = FindFirstFileW(lp(base / rel / L"*").c_str(), &d);
     if (h == INVALID_HANDLE_VALUE) return;
     do {
         const std::wstring name = d.cFileName;
@@ -184,8 +188,8 @@ fs::path source_of(const json& j, const std::string& rel) {
 enum class Copy { Ok, Failed, Cancelled };
 
 Copy copy_hashed(const fs::path& src, const fs::path& dst, const Ctl& ctl, uint64_t& done, uint64_t total, std::string& hex) {
-    Handle in(CreateFileW(src.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
-    const fs::path part = fs::path(dst).concat(L".part");
+    Handle in(CreateFileW(lp(src).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+    const fs::path part = lp(fs::path(dst).concat(L".part"));
     if (!in.ok()) return Copy::Failed;
     Copy result = Copy::Ok;
     {
@@ -207,12 +211,12 @@ Copy copy_hashed(const fs::path& src, const fs::path& dst, const Ctl& ctl, uint6
         if (result == Copy::Ok) hex = sha.hex();
     }
     if (result != Copy::Ok || hex.empty()) { DeleteFileW(part.c_str()); return result == Copy::Ok ? Copy::Failed : result; }
-    return MoveFileExW(part.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) ? Copy::Ok : Copy::Failed;
+    return MoveFileExW(part.c_str(), lp(dst).c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) ? Copy::Ok : Copy::Failed;
 }
 
 // The destination file's SHA-256 read from the disk, not the cache (unbuffered reads).
 std::string disk_hash(const fs::path& p, uint64_t& size) {
-    Handle in(CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+    Handle in(CreateFileW(lp(p).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                           FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
     Sha256 sha;
     if (!in.ok() || !sha.ok()) return {};
@@ -236,12 +240,12 @@ json rollback(const fs::path& root, const json& j) {
         for (int i = 0; i < 3; ++i) {
             if (!j.at("renamed")[i].get<bool>()) continue;
             const auto src = from_u8(j.at("src")[i].get<std::string>());
-            if (!MoveFileExW((to / kNames[i]).c_str(), src.c_str(), 0)) return fail("Hermit couldn't put a folder back. Nothing was deleted.");
+            if (!MoveFileExW(lp(to / kNames[i]).c_str(), lp(src).c_str(), 0)) return fail("Hermit couldn't put a folder back. Nothing was deleted.");
         }
     } else {
         // Only what this move wrote; anything else in the destination stays.
         const auto gone = [](const fs::path& p) {
-            if (DeleteFileW(p.c_str())) return true;
+            if (DeleteFileW(lp(p).c_str())) return true;
             const DWORD e = GetLastError();
             return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND;
         };
@@ -254,10 +258,10 @@ json rollback(const fs::path& root, const json& j) {
         // L-321 T2: the journal stays, so the leftover is reported and a second roll back can finish.
         if (!all) return fail("Hermit couldn't delete all of the partial copy in " + u8(to) + ". Close programs using it and roll back again.");
         const auto& dirs = j.at("dirs");
-        for (auto it = dirs.rbegin(); it != dirs.rend(); ++it) RemoveDirectoryW((to / from_u8(it->get<std::string>())).c_str());
+        for (auto it = dirs.rbegin(); it != dirs.rend(); ++it) RemoveDirectoryW(lp(to / from_u8(it->get<std::string>())).c_str());
     }
-    for (const char* n : kNames) RemoveDirectoryW((to / n).c_str());
-    RemoveDirectoryW(to.c_str());
+    for (const char* n : kNames) RemoveDirectoryW(lp(to / n).c_str());
+    RemoveDirectoryW(lp(to).c_str());
     std::error_code ec;
     fs::remove(move_journal_path(root), ec);
     return {{"ok", true}};
@@ -274,35 +278,35 @@ json run(const fs::path& root, json& j, const Ctl& ctl) {
     std::error_code ec;
     if (j.at("state") == "copying") {
         ctl.cancellable(true);
-        fs::create_directories(to, ec);
+        fs::create_directories(lp(to), ec);
         if (same) {
             for (int i = 0; i < 3; ++i) {
                 if (j.at("renamed")[i].get<bool>()) continue;
                 if (ctl.cancelled()) return cancelled();
                 const auto src = from_u8(j.at("src")[i].get<std::string>()), dst = to / kNames[i];
-                if (fs::exists(src, ec) && !fs::exists(dst, ec)) {
-                    if (!MoveFileExW(src.c_str(), dst.c_str(), 0))
+                if (fs::exists(lp(src), ec) && !fs::exists(lp(dst), ec)) {
+                    if (!MoveFileExW(lp(src).c_str(), lp(dst).c_str(), 0))
                         return fail("Hermit couldn't move " + std::string(kNames[i]) + ". Close programs that use Hermit's files and resume.");
-                } else if (!fs::exists(dst, ec)) {
-                    fs::create_directories(dst, ec);
+                } else if (!fs::exists(lp(dst), ec)) {
+                    fs::create_directories(lp(dst), ec);
                 }
                 j["renamed"][i] = true;
                 if (!save(root, j)) return fail("Hermit couldn't save the move's progress.");
                 if (!ctl.step("file")) return interrupted;
             }
         } else {
-            for (const char* n : kNames) fs::create_directories(to / n, ec);
-            for (const auto& d : j.at("dirs")) fs::create_directories(to / from_u8(d.get<std::string>()), ec);
+            for (const char* n : kNames) fs::create_directories(lp(to / n), ec);
+            for (const auto& d : j.at("dirs")) fs::create_directories(lp(to / from_u8(d.get<std::string>())), ec);
             uint64_t total = 0, done = 0;
             for (const auto& f : j.at("files")) {
                 total += f.at("size").get<uint64_t>();
                 // A crash leaves a half-written .part; it is never the file itself.
-                DeleteFileW((to / from_u8(f.at("rel").get<std::string>())).concat(L".part").c_str());
+                DeleteFileW(lp((to / from_u8(f.at("rel").get<std::string>())).concat(L".part")).c_str());
             }
             for (auto& f : j["files"]) {
                 const auto rel = f.at("rel").get<std::string>();
                 const auto dst = to / from_u8(rel);
-                if (f.at("done").get<bool>() && fs::file_size(dst, ec) == f.at("size").get<uint64_t>() && !ec) {
+                if (f.at("done").get<bool>() && fs::file_size(lp(dst), ec) == f.at("size").get<uint64_t>() && !ec) {
                     done += f.at("size").get<uint64_t>();
                     continue;
                 }
@@ -355,15 +359,15 @@ json run(const fs::path& root, json& j, const Ctl& ctl) {
         }
         for (int i = 0; i < 3; ++i) {
             const auto link = link_path(root, i), target = to / kNames[i];
-            fs::create_directories(target, ec);
+            fs::create_directories(lp(target), ec);
             if (is_link(link)) {
-                if (fs::equivalent(link, target, ec)) continue;
+                if (fs::equivalent(lp(link), lp(target), ec)) continue;
                 if (!RemoveDirectoryW(link.c_str())) return fail("Hermit couldn't switch to the new location. Resume the move.");
             } else if (fs::exists(link, ec)) {
                 if (!j.at("was_junction")[i].get<bool>() && !j.at("premoved")[i].get<bool>()) {
                     // A real folder (no storage was chosen at setup): it becomes the old copy, once.
                     const auto old = from_u8(j.at("old")[i].get<std::string>());
-                    if (!MoveFileExW(link.c_str(), old.c_str(), 0))
+                    if (!MoveFileExW(lp(link).c_str(), lp(old).c_str(), 0))
                         return fail("Hermit couldn't switch to the new location. Close programs that use Hermit's files and resume.");
                     j["premoved"][i] = true;
                     if (!save(root, j)) return fail("Hermit couldn't save the move's progress.");
@@ -488,7 +492,7 @@ std::string check_move_destination(const fs::path& root, const fs::path& picked,
     if (_wcsicmp(fs_name.c_str(), L"NTFS") != 0 && _wcsicmp(fs_name.c_str(), L"ReFS") != 0)
         return "Choose a folder on an NTFS drive.";
     std::error_code ec;
-    if (fs::exists(target, ec) && !fs::is_empty(target, ec)) return "The folder already holds a Hermit-Runtime folder that isn't empty.";
+    if (fs::exists(lp(target), ec) && !fs::is_empty(lp(target), ec)) return "The folder already holds a Hermit-Runtime folder that isn't empty.";
     if (!env.same_volume(final_path(link_path(root, 0)), chosen)) {
         const uint64_t used = storage_used_bytes(root);
         const uint64_t need = used + std::max<uint64_t>(5000000000ull, used / 10);
@@ -586,25 +590,26 @@ json cleanup_move(const fs::path& root) {
         if (a == INVALID_FILE_ATTRIBUTES || (a & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) continue;
         if (!same_or_under(real(path), real(old[i]))) continue;   // a folder on the way was swapped for a link
         std::error_code ec;
-        const auto size = fs::file_size(path, ec);
-        if (a & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(path.c_str(), a & ~FILE_ATTRIBUTE_READONLY);
-        if (!DeleteFileW(path.c_str())) return fail("Hermit couldn't delete all of the old copy. Close programs using it and try again.");
+        const auto size = fs::file_size(lp(path), ec);
+        if (a & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(lp(path).c_str(), a & ~FILE_ATTRIBUTE_READONLY);
+        if (!DeleteFileW(lp(path).c_str())) return fail("Hermit couldn't delete all of the old copy. Close programs using it and try again.");
         if (!ec) bytes += size;
     }
     const auto dirs = j->value("dirs", json::array());
     for (auto it = dirs.rbegin(); it != dirs.rend(); ++it) {   // deepest first; a folder that isn't empty stays
         fs::path path;
         int i = 0;
-        if (in_old(it->get<std::string>(), path, i) && !is_link(path)) RemoveDirectoryW(path.c_str());
+        if (in_old(it->get<std::string>(), path, i) && !is_link(path)) RemoveDirectoryW(lp(path).c_str());
     }
-    for (const auto& o : old) if (!is_link(o)) RemoveDirectoryW(o.c_str());   // only when empty
-    RemoveDirectoryW(from_u8(j->value("from", "")).c_str());   // only when empty
+    for (const auto& o : old) if (!is_link(o)) RemoveDirectoryW(lp(o).c_str());   // only when empty
+    RemoveDirectoryW(lp(from_u8(j->value("from", ""))).c_str());   // only when empty
     std::error_code ec;
     fs::remove(move_journal_path(root), ec);
     return {{"ok", true}, {"freed_bytes", bytes}};
 }
 
-bool remove_tree_no_follow(const fs::path& path, uint64_t* bytes) {
+bool remove_tree_no_follow(const fs::path& given, uint64_t* bytes) {
+    const fs::path path = lp(given);
     const DWORD a = attrs_of(path);
     if (a == INVALID_FILE_ATTRIBUTES) return true;
     if (a & FILE_ATTRIBUTE_REPARSE_POINT)   // the link only, never its target

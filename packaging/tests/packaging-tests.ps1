@@ -230,6 +230,29 @@ try {
     Check 'release.yml passes --prerelease as one argument' ($yml.Contains("`$pre = @(if (`$v -match '-') { '--prerelease' })"))
     Check 'release-local.ps1 checks $v before it configures' ($rl.IndexOf('$v -ne $cmake -and') -ge 0 -and $rl.IndexOf('$v -ne $cmake -and') -lt $rl.IndexOf("Step 'Configure'"))
 
+    # -InnoInstaller and -GplCache have no machine-specific default: without one the script stops at
+    # once with a message naming the parameter, before it creates -OutDir.
+    # Continue: PowerShell 5.1 turns the child's stderr into a terminating error under Stop.
+    $ErrorActionPreference = 'Continue'
+    $rlScript = Join-Path $packaging 'release-local.ps1'
+    $rlInno = Join-Path $tmp 'rl-innosetup.exe'
+    [IO.File]::WriteAllBytes($rlInno, [byte[]](1))
+    foreach ($case in @(
+            @{ Name = 'InnoInstaller'; Args = @('-GplCache', (Join-Path $tmp 'rl-gpl')) },
+            @{ Name = 'GplCache'; Args = @('-InnoInstaller', $rlInno) })) {
+        $rlOut = Join-Path $tmp "rl-out-$($case.Name)"
+        $rlArgs = $case.Args
+        $text = & powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $rlScript -Version 0.0.0 -OutDir $rlOut @rlArgs 2>&1 | Out-String
+        $code = $LASTEXITCODE
+        Check "release-local.ps1 without -$($case.Name) stops with a clear error" (
+            $code -ne 0 -and $text -match "-$($case.Name) is required" -and -not (Test-Path -LiteralPath $rlOut))
+    }
+    $rlOut = Join-Path $tmp 'rl-out-missing'
+    $text = & powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $rlScript -Version 0.0.0 -OutDir $rlOut -InnoInstaller (Join-Path $tmp 'no-such.exe') -GplCache (Join-Path $tmp 'rl-gpl') 2>&1 | Out-String
+    Check 'release-local.ps1 refuses an -InnoInstaller that does not exist' (
+        $LASTEXITCODE -ne 0 -and $text -match 'no-such\.exe does not exist' -and -not (Test-Path -LiteralPath $rlOut))
+    $ErrorActionPreference = 'Stop'
+
     # release-local.ps1's QEMU source (owner 2026-12-10): the manifest's provenance picks exactly one.
     # A local pin takes -QemuDir only, a runner pin -QemuArtifact only; the folder passes qemu-gate.ps1
     # before staging. A copy of packaging\ holds the test manifest; a no-op .cmd stands in for llvm-strip.

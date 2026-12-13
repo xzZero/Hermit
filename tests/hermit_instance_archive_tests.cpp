@@ -168,6 +168,31 @@ static int run(const fs::path& root) {
     CHECK(slurp(dir / "disk.qcow2") == qcow2() + "disk" && fs::exists(dir / "OVMF_VARS.fd"));
     CHECK(!import_instance(tar, "copy-2", dir, fake_info, 53300, err));   // a folder that is not empty
 
+    // L-113: export into and import from a folder deeper than MAX_PATH. This test program has no
+    // longPathAware manifest, as on a PC where the policy is off; it checks through \\?\ paths.
+    {
+        const auto ext = [](const fs::path& p) { return fs::path(L"\\\\?\\" + fs::absolute(p).wstring()); };
+        fs::path deep = root;
+        for (int i = 0; i < 5; ++i) deep /= "an-export-folder-" + std::to_string(i) + std::string(40, 'z');
+        CHECK(deep.wstring().size() > MAX_PATH);
+        CHECK(fs::create_directories(ext(deep)));
+        const fs::path long_tar = deep / "long.tar";
+        CHECK(export_instance(vm, "tahoe", long_tar, copy, err));
+        CHECK(fs::exists(ext(long_tar)) && !fs::exists(ext(deep / "long.tar.part")));
+        std::vector<std::string> long_listed;
+        CHECK(list_archive(long_tar, long_listed, err) && long_listed.size() == 6);
+        // The stage went to a folder above, with a path tar and qemu-img can use, and is gone.
+        for (auto it = fs::recursive_directory_iterator(ext(root)); it != fs::recursive_directory_iterator(); ++it)
+            CHECK(it->path().filename().wstring().rfind(L".hermit-export-", 0) == std::wstring::npos);
+        // Imported from the long path; into a folder that deep it is refused (QEMU runs from it).
+        const fs::path short_dir = root / "vms" / "copy-long";
+        CHECK(import_instance(long_tar, "copy-long", short_dir, fake_info, 53301, err));
+        CHECK(slurp(short_dir / "OVMF_CODE.fd") == "code" && slurp(short_dir / "vm.toml").find("name = \"copy-long\"") != std::string::npos);
+        CHECK(!import_instance(long_tar, "copy-deep", deep / "vms" / "copy-deep", fake_info, 53302, err) &&
+              err.find("shorter path") != std::string::npos && !fs::exists(ext(deep / "vms")));
+        fs::remove_all(ext(root / ("an-export-folder-0" + std::string(40, 'z'))));
+    }
+
     // qcow2 members that make QEMU open another host file are refused, and nothing is left behind.
     const auto stage_tar = [&](const std::string& tag, const std::string& disk, const std::string& oc) {
         const fs::path st = root / ("stage-" + tag);

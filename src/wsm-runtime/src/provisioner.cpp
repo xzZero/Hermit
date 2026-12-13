@@ -1695,6 +1695,8 @@ bool Provisioner::repair_first_boot(const std::string& vm, int ssh_port, std::st
         run_cancellable([this] {
             if (step_first_boot_setup()) {
                 if (payload_new_password_) adopt_account_password();
+                std::error_code ec;
+                fs::remove(VmPaths{root_, vm_}.needs_repair(), ec);   // an import may start now
                 // The main runtime, not yet marked ready (a reset or a just-installed macOS): finish
                 // exactly like setup does.
                 if (vm_ == current().name && !fs::exists(current().ready_marker())) step_finish();
