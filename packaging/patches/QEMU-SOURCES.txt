@@ -55,4 +55,4 @@ reims-ctl (cargo install from reims-vgpu 3731afd): reims-ctl-windows-arm64-tcg.p
 reims-ctl-version-commit.patch (Hermit L-810: `reims-ctl --version` also names the reims-vgpu
 commit it was built from, which the build passes as REIMS_CTL_COMMIT; Hermit checks it).
 reims-ctl and reims-util (cargo install from reims-util 7867384c, unpatched) are built by the
-same scripts/build-qemu-reims.sh on the runner since 0.3.1 (L-810).
+same scripts/build-qemu-reims.sh on the runner since 0.3.2 (L-810).

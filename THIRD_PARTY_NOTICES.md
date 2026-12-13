@@ -32,7 +32,7 @@ release) and pinned in packaging/qemu-manifest.json. Since 0.1.0-beta.1 it also 
 `qemu-whpx-win10-reset-state.patch` (L-224) and `qemu-usbdk-backend.patch` (L-1104), and
 since 0.3.0 it is a runner pin (`"provenance": "runner"`): two bit-identical
 `qemu-build.yml` runs on GitHub's runner, stripped `qemu-system-x86_64.exe` SHA-256 `138e2ecf...`.
-Since 0.3.1 `reims-ctl.exe` and `reims-util.exe` are not WSM 0.2.6's either: the same runner
+Since 0.3.2 `reims-ctl.exe` and `reims-util.exe` are not WSM 0.2.6's either: the same runner
 builds them from these sources, pinned by SHA-256 in `release.yml` (L-810).
 maclator and rebar are not listed: WSM 0.2.6 ships their MIT texts, but no Hermit
 package file contains their code (string search of the packaged binaries, 2026-12-10).

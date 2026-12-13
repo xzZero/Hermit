@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.3.1 (unreleased)
+## 0.3.2 (unreleased)
 
-User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
+User notes: [docs/release/0.3.2-notes.md](docs/release/0.3.2-notes.md).
 
 ### Build
 
