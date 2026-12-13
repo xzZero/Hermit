@@ -30,6 +30,10 @@ qemu-usb-kbd-1ms.patch (WSM: usb-kbd's high-speed endpoint is polled every 1 ms,
 qemu-hid-fkeys.patch (Hermit L-601: usb-kbd's scancode-to-HID table puts F13-F24 and Menu
   on their own USB keys; it put F13-F15 on F17-F19 and dropped F16-F24 and Menu. Only those
   13 table entries change.)
+qemu-hid-consumer-volume.patch (Hermit 0.3.2: usb-kbd gains a second HID interface, Consumer
+  Control, with Volume Increment/Decrement; qcodes volumeup/volumedown go there instead of
+  the keyboard page's 0x80/0x81, which macOS ignores. Interface 0, the boot keyboard, keeps
+  its descriptors and 8-byte reports.)
 
 The patches retain QEMU's GPL licensing. The baseline sources and patches are
 required to reproduce this QEMU binary; they do not change the macOS disk.
