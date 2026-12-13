@@ -33,6 +33,12 @@ std::string payload_function(const char* name, const std::string& body) {
     return std::string(name) + "() {\ncat <<'" + kPayloadEnd + "'\n" + body + kPayloadEnd + "\n}\n";
 }
 
+// "/bin/sh -s", as root when the caller asks (the macOS user's HOME, guest_privileged.hpp).
+std::wstring remote_sh(const GuestSsh& g) {
+    const std::string cmd = g.as_root ? root_command("/bin/sh -s") : std::string("/bin/sh -s");
+    return std::wstring(cmd.begin(), cmd.end());
+}
+
 } // namespace
 
 std::optional<GuestSetupFiles> load_guest_setup_files(const std::filesystem::path& agent_dir) {
@@ -92,7 +98,7 @@ std::string guest_setup_stdin(const GuestSetupFiles& files, const std::vector<Sh
 int run_guest_setup(const GuestSsh& g, const std::string& stdin_text, DWORD timeout_ms) {
     std::vector<std::wstring> argv = {g.ssh_exe.wstring(), L"-T"};
     for (auto& o : guest_ssh_options(g)) argv.push_back(std::move(o));
-    argv.insert(argv.end(), {L"--", L"wsm@127.0.0.1", L"/bin/sh -s"});
+    argv.insert(argv.end(), {L"--", g.login, remote_sh(g)});
     HANDLE in = nullptr;
     HANDLE process = spawn_owned_ssh_stdin(argv, &in);
     if (!process) return -1;
@@ -111,7 +117,7 @@ int run_guest_script(const GuestSsh& g, const std::string& stdin_text, DWORD tim
                      const std::function<void(const std::string&)>& on_line) {
     std::vector<std::wstring> argv = {g.ssh_exe.wstring(), L"-T"};
     for (auto& o : guest_ssh_options(g)) argv.push_back(std::move(o));
-    argv.insert(argv.end(), {L"--", L"wsm@127.0.0.1", L"/bin/sh -s"});
+    argv.insert(argv.end(), {L"--", g.login, remote_sh(g)});
     HANDLE in = nullptr, out = nullptr;
     HANDLE process = spawn_owned_ssh_io(argv, &out, &in);
     if (!process) return -1;

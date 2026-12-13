@@ -4,6 +4,23 @@
 
 User notes: [docs/release/0.3.3-notes.md](docs/release/0.3.3-notes.md).
 
+### Security
+
+- Hermit's own privileged login (security review L-4.1/L-9.1): the hidden account `_hermit`
+  (UID 450-499, IsHidden, no usable password), SSH with Hermit's key only (`restrict,pty`, and an
+  sshd `Match User _hermit` block allowing only public keys, checked with `sshd -t`), passwordless
+  sudo for it alone (`/etc/sudoers.d/hermit`). Root commands run in a clean environment
+  (`env -i`, root's HOME, `zsh -f`); root scripts come on stdin, never from the user's folders, and
+  the steps that touch the user's files run as the user (review round 11, H-27.1, M-27.2). The first-boot setup makes it; an existing runtime gets it at
+  its next start over the old way in (`hermit-privileged.sh`), and hermitd uses it only after it
+  checked that it works. Every root command hermitd sends goes over it: guest setup, app installs,
+  developer tools, Xcode's first launch, runtime profile, disk grow and shrink, password change,
+  `hmt -u <other user>`, app launch (`launchctl asuser`), clock fix, shutdown and restart, and the
+  first-boot setup's own root steps.
+- New `[user] passwordlessSudo` (default true), also a switch on Settings > Interop: writes or
+  removes `/etc/sudoers.d/wsm` (checked with `visudo`, one rename). Off is refused until the
+  privileged login works, and the guest script removes the rule only over that login.
+
 ### Fixes
 
 - `hmt.exe` embeds `hermit.manifest` (longPathAware, UTF-8 code page) like hermitd, HermitManager,

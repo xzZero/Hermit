@@ -1,7 +1,8 @@
 #!/bin/sh
 # Run once per boot as root by the com.hermit.boot LaunchDaemon (RunAtLoad). Runs boot.command
 # from /etc/hermit.conf through /bin/sh -c; output goes to /var/log/hermit-boot.log. Hermit never
-# creates the conf file. It is root-owned in /etc, and the runtime user already has sudo, so
+# creates the conf file. It is root-owned in /etc, and only an administrator (sudo with the
+# account password, or passwordless sudo when [user] passwordlessSudo is on) can write it, so
 # running it as root grants nothing new. HERMIT_TEST_ROOT prefixes both paths for host tests.
 root=${HERMIT_TEST_ROOT-}
 conf=$root/etc/hermit.conf

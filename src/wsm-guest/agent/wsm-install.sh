@@ -1,5 +1,8 @@
 #!/bin/zsh
-# Runs inside the macOS runtime (as the runtime user, passwordless sudo). Installs whatever Mac
+# Runs inside the macOS runtime as root (hermitd's privileged login, sent on stdin; HERMIT_USER and
+# HERMIT_HOME name the runtime user). Everything that writes into that user's folders (its icons,
+# its downloaded file, its Launch Services) runs as that user (as_user): root never follows the
+# user's links (review H-27.1). Installs whatever Mac
 # software is in <file>: .dmg (any layout, license prompts accepted), .pkg/.mpkg, .zip, .tar(.gz),
 # or an .app bundle. Installing inside macOS keeps code signatures, symlinks and xattrs intact.
 #
@@ -9,8 +12,7 @@
 #   APP <bundle id>\t<name>\t<version>\t<app path>\t<icon png>
 # Progress/errors go to stderr as "STAGE <text>" / "ERROR <text>".
 setopt NULL_GLOB
-f="$1"; icons="${2:-$HOME/Library/Caches/Hermit/icons}"
-mkdir -p "$icons"
+f="$1"; icons="${2:-${HERMIT_HOME:-$HOME}/Library/Caches/Hermit/icons}"
 work=$(mktemp -d /tmp/wsm-install.XXXXXX)
 marker="$work/.marker"; touch "$marker"; sleep 1
 mounts=()
@@ -27,6 +29,30 @@ typeset -a installed
 # PIPE and HUP; writes just fail and the install, Xcode's first launch included, runs to its end.
 # xcodebuild's own output goes to /dev/null (the host reads only STAGE/ERROR/APP lines).
 trap '' PIPE HUP
+# The runtime user's own steps (its Launch Services, its icons, its Xcode downloads): as that user
+# when this runs as root; the "sudo" calls below then simply run as root.
+as_user() { if [ "$(id -u)" = 0 ]; then sudo -n -u "${HERMIT_USER:-wsm}" -H "$@"; else "$@"; fi; }
+# Review M-27.5: root never works on the user's own file (it could be swapped or turned into a link
+# between any two steps). take_input <file> makes root's copy in $work: read by the user (root
+# never opens the user's path, so a link swapped in reads only what the user may read; L-27.7), at
+# most the size hermitd sent (HERMIT_INSTALL_SIZE: a FIFO or device cannot fill the disk), then
+# the copy must have the SHA-256 hermitd sent (HERMIT_INSTALL_SHA256). Sets input to the copy;
+# everything else uses it.
+take_input() {
+    copy=$work/${1##*/}
+    if [ ! -f "$1" ] || [ -L "$1" ]; then echo "ERROR the file to install is not a plain file" >&2; return 1; fi
+    case ${HERMIT_INSTALL_SIZE-} in ''|*[!0-9]*) echo "ERROR no size came with the file" >&2; return 1 ;; esac
+    [ -n "${HERMIT_INSTALL_SHA256-}" ] || { echo "ERROR no checksum came with the file" >&2; return 1; }
+    as_user head -c "$HERMIT_INSTALL_SIZE" -- "$1" > "$copy" ||
+        { rm -f "$copy"; echo "ERROR the file to install couldn't be read" >&2; return 1; }
+    # (zsh does not split "${VAR:-shasum -a 256}" into words: a VM test caught that.)
+    if [ -n "${WSM_SHA256-}" ]; then sum=$($WSM_SHA256 "$copy" 2>/dev/null | cut -d' ' -f1)
+    else sum=$(shasum -a 256 "$copy" 2>/dev/null | cut -d' ' -f1); fi
+    if [ ! -f "$copy" ] || [ -L "$copy" ] || [ "$sum" != "$HERMIT_INSTALL_SHA256" ]; then
+        rm -f "$copy"; echo "ERROR the file changed after Hermit copied it into macOS" >&2; return 1
+    fi
+    input=$copy
+}
 # Xcode: select it, allow debugging, and, only with the licence consent, accept the licence and
 # install the first-launch components now (otherwise the first open shows a licence sheet and an
 # "Install additional components" prompt, which sat behind other windows or ended with Xcode
@@ -44,7 +70,7 @@ xcode_first_launch() {
         sudo "$dev/usr/bin/xcodebuild" -runFirstLaunch >/dev/null 2>&1 || true
         if [ "${WSM_XCODE_IOS-}" = 1 ]; then
             stage "Downloading the iOS platform for Xcode (several GB)"
-            "$dev/usr/bin/xcodebuild" -downloadPlatform iOS -architectureVariant universal >/dev/null 2>&1 || stage "The iOS platform download failed; run: xcodebuild -downloadPlatform iOS -architectureVariant universal"
+            as_user "$dev/usr/bin/xcodebuild" -downloadPlatform iOS -architectureVariant universal >/dev/null 2>&1 || stage "The iOS platform download failed; run: xcodebuild -downloadPlatform iOS -architectureVariant universal"
         fi
     else
         stage "Xcode is installed. Open it once in macOS to accept its licence."
@@ -65,6 +91,7 @@ intel_runnable() {
     return 1
 }
 # <<< sh-testable
+as_user mkdir -p "$icons"
 
 # Make an installed app launchable in the runtime. Apps "appeared but never opened" when:
 #  - quarantine flags survived (Gatekeeper then blocks the first open with a hidden prompt),
@@ -95,7 +122,7 @@ fixup_app() {
     fi
     [[ "$bid" == com.apple.dt.Xcode ]] && xcode_first_launch "$a"
     # Register with Launch Services so `open -b <id>` finds it at once.
-    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$a" >/dev/null 2>&1 &!
+    as_user /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$a" >/dev/null 2>&1 &!
     return 0
 }
 
@@ -162,7 +189,7 @@ handle_file() {
             stage "Unpacking ${x:t:r} (this can take a while)"
             local out="$work/xip${RANDOM}"; mkdir -p "$out"
             ( cd "$out" && xip --expand "$x" >&2 ) || fail "the archive couldn't be unpacked"
-            rm -f "$x"
+            rm -f "$x"   # root's own copy (take_input)
             for a in "$out"/*.app; do intel_runnable "$a" || exit 1; done
             handle_dir "$out" ;;
         *.tar|*.tar.gz|*.tgz|*.tar.bz2|*.tar.xz)
@@ -176,14 +203,15 @@ handle_file() {
 
 if [[ "$f" == --builtin ]]; then
     # An app that ships with macOS (Safari, TextEdit, …): nothing to copy, just report it.
-    a="$2"; icons="${3:-$HOME/Library/Caches/Hermit/icons}"; mkdir -p "$icons"
+    a="$2"; icons="${3:-${HERMIT_HOME:-$HOME}/Library/Caches/Hermit/icons}"; as_user mkdir -p "$icons"
     [[ "$a" == /Applications/*.app || "$a" == /System/Applications/*.app || "$a" == /System/Applications/Utilities/*.app || "$a" == /System/Library/CoreServices/Finder.app ]] \
         || fail "that isn't a built-in Mac app"
     [[ -d "$a" ]] || fail "${a:t:r} isn't part of this macOS"
     installed+=("$a")
 else
     [[ -e "$f" ]] || fail "file not found"
-    handle_file "$f"
+    take_input "$f" || exit 1
+    handle_file "$input"
 fi
 (( ${#installed} )) || fail "nothing was installed"
 
@@ -210,10 +238,10 @@ for a in ${runnable}; do
     iconfile=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$plist" 2>/dev/null)
     [[ -n "$iconfile" && "$iconfile" != *.icns ]] && iconfile="$iconfile.icns"
     [[ -n "$iconfile" && -f "$a/Contents/Resources/$iconfile" ]] && \
-        /usr/bin/sips -s format png "$a/Contents/Resources/$iconfile" --out "$png" >/dev/null 2>&1 || true
+        as_user /usr/bin/sips -s format png "$a/Contents/Resources/$iconfile" --out "$png" >/dev/null 2>&1 || true
     # Fall back to Finder's icon for apps using asset catalogs.
     if [[ ! -s "$png" ]]; then
-    osascript -l JavaScript - "$a" "$png" >/dev/null 2>&1 <<'JXA' &
+    as_user osascript -l JavaScript - "$a" "$png" >/dev/null 2>&1 <<'JXA' &
 ObjC.import('AppKit');
 function run(argv) {
   var img = $.NSWorkspace.sharedWorkspace.iconForFile(argv[0]);
