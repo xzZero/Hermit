@@ -358,6 +358,10 @@ int main() {
         net.sums = hex64 + "  Hermit-" + next + "-win64.zip\n";                 // no checksum for the installer
         net.sig = release_key.sig(net.sums);
         CHECK(refused(u, "checksum"));
+        // Replay: an older release's validly signed checksum file names the older installer only.
+        net.sums = sha256_of(net.installer) + "  Hermit-Setup-0.3.0.exe\n";
+        net.sig = release_key.sig(net.sums);
+        CHECK(refused(u, "checksum"));
         // Signed and matching: the installer itself starts, interactively, with no shell between.
         net.sums = good_sums;
         net.sig = release_key.sig(good_sums);

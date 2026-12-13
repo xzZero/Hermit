@@ -52,6 +52,28 @@ if(MSVC)
     set_source_files_properties(vendor/tweetnacl/tweetnacl.c PROPERTIES COMPILE_OPTIONS "/W0")
 endif()
 
+# The release signing public key hermitd checks update signatures with (L-115). Release builds
+# set HERMIT_REQUIRE_RELEASE_KEY=ON: a release without the key would refuse every update.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/packaging/release-signing-key.txt")
+file(STRINGS "${PROJECT_SOURCE_DIR}/packaging/release-signing-key.txt" _hermit_key REGEX "^[^#]")
+string(STRIP "${_hermit_key}" _hermit_key)
+if(_hermit_key STREQUAL "none")
+    set(HERMIT_RELEASE_KEY_HEX "")
+elseif(_hermit_key MATCHES "^[0-9a-f]+$")
+    string(LENGTH "${_hermit_key}" _hermit_key_len)
+    if(NOT _hermit_key_len EQUAL 64)
+        message(FATAL_ERROR "packaging/release-signing-key.txt: the key must be 64 lowercase hex digits")
+    endif()
+    set(HERMIT_RELEASE_KEY_HEX "${_hermit_key}")
+else()
+    message(FATAL_ERROR "packaging/release-signing-key.txt must hold 64 lowercase hex digits or 'none'")
+endif()
+option(HERMIT_REQUIRE_RELEASE_KEY "Fail the configure without a release signing key (release builds)" OFF)
+if(HERMIT_REQUIRE_RELEASE_KEY AND HERMIT_RELEASE_KEY_HEX STREQUAL "")
+    message(FATAL_ERROR "packaging/release-signing-key.txt holds no release signing key ('none'). "
+        "A release build needs it, or its hermitd refuses every update. Add the public key first.")
+endif()
+
 add_subdirectory(src/wsm-proto)
 add_subdirectory(src/wsm-core)
 add_subdirectory(src/wsm-compositor)

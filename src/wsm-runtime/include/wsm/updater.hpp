@@ -7,11 +7,12 @@
 // announced once (tray notice and the Manager banner). Without network or on an API error the
 // automatic check stays silent and only logs.
 //
-// Installing, only when the user clicks Install: the release's Hermit-Setup-<version>.exe and
-// SHA256SUMS-<version>.txt are downloaded over HTTPS into a private folder, the installer's SHA-256
-// must match the sums file (else nothing runs), and the installer then runs interactively.
-// Hermit's builds are not code-signed; the checksum is the integrity check. The download is
-// removed afterwards.
+// Installing, only when the user clicks Install: the release's Hermit-Setup-<version>.exe,
+// SHA256SUMS-<version>.txt and SHA256SUMS-<version>.txt.sig are downloaded over HTTPS into a
+// private folder. The sums file must carry a valid Ed25519 signature by the release key built
+// into hermitd, and the installer's SHA-256 must match it; else nothing runs. The installer then
+// runs interactively, started directly. Hermit's builds are not code-signed; the signed checksum
+// is the integrity and authenticity check. The download is removed afterwards.
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
@@ -38,6 +39,7 @@ struct ReleaseInfo {
     std::string tag;
     std::string installer_url;  // https://github.com/xzZero/Hermit/releases/download/<tag>/Hermit-Setup-<version>.exe
     std::string sums_url;       // .../SHA256SUMS-<version>.txt
+    std::string sig_url;        // .../SHA256SUMS-<version>.txt.sig
 };
 // The newest release in GitHub's release list newer than `current`: no drafts, valid tags only,
 // pre-releases only when `include_prereleases`, both assets from Hermit's own releases. Nothing
@@ -46,6 +48,9 @@ std::optional<ReleaseInfo> pick_update(std::string_view releases_json, const std
                                        bool include_prereleases, const std::string& skipped, std::string& error);
 // The lowercase SHA-256 listed for `file_name` in a "<hex>  <name>" sums file; empty when absent.
 std::string sha256_from_sums(std::string_view sums, const std::string& file_name);
+// True when `sig_text` (one base64 line: the 64-byte Ed25519 signature that release.yml's signing
+// job makes of the file's exact bytes) verifies `sums` with `key_hex` (64 hex digits).
+bool verify_sums_signature(std::string_view sums, std::string_view sig_text, std::string_view key_hex);
 // True when the last check (seconds since 1970) is a day old, or lies in the future.
 bool check_due(int64_t now, int64_t last_checked);
 
@@ -62,7 +67,9 @@ struct UpdaterIo {
                        uint64_t max_bytes, std::string& error)> get;
     // Starts a command line in a process of its own; its process handle, or null.
     std::function<void*(const std::wstring& cmdline)> launch;
-    // Hermit's release signing public key (Ed25519, 64 hex digits); empty: no update installs.
+    // The Ed25519 public key update signatures must verify with (64 lowercase hex digits; empty: no
+    // update installs). hermitd always uses default_updater_io(), i.e. the compile-time constant
+    // wsm::kReleaseKeyHex; no setting, file or environment variable changes it. Tests pass a throwaway key.
     std::string release_key;
 };
 UpdaterIo default_updater_io();

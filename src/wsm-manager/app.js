@@ -953,13 +953,13 @@ $("update-action").onclick = async () => {
 $("update-install").onclick = async () => {
   const v = updateState?.latest;
   if (!v) return;
-  if (!confirm(`Install Hermit ${v}?\n\nHermit downloads the installer from github.com/xzZero/Hermit and checks it against the release's SHA-256 checksum before it runs. ` +
+  if (!confirm(`Install Hermit ${v}?\n\nHermit downloads the installer from github.com/xzZero/Hermit and runs it only if the release's checksum file is signed with Hermit's release key and the installer matches its SHA-256 checksum. ` +
     `Hermit is not code-signed, so Windows SmartScreen may warn you about the installer.\n\n` +
     `macOS shuts down and Hermit closes during the update. Save your work in Mac apps first.`)) return;
   $("update-install").disabled = true;
   const r = await apiJob("/api/update/install");
   if (!r || !r.ok) toast((r && r.error) || "The update couldn't be started.", "bad");
-  else toast(`Checksum verified. The Hermit ${v} installer is starting.`);
+  else toast(`Signature and checksum verified. The Hermit ${v} installer is starting.`);
   refreshUpdate();
 };
 $("update-skip").onclick = async () => {

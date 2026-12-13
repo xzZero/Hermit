@@ -23,6 +23,8 @@
 #     same pins, from the repository's inputs-wsm-0.2.6 release.
 #   - Inno Setup: the per-user copy in -InnoDir (installed from the pinned installer), its ISCC.exe,
 #     ISCmplr.dll and ISPP.dll pinned by SHA-256, not a fresh silent install.
+#   - Signing: release.yml's sign job (environment release-signing) adds SHA256SUMS-<v>.txt.sig to
+#     the draft. Nothing here signs; the last step prints the offline signing commands (L-115).
 #   - The draft is not created, only printed.
 #
 # -DryRun runs every check (export, version, WebView2, configure, build, ctest, QEMU, reims, Inno
@@ -119,7 +121,7 @@ PS51 'fetch-webview2.ps1' (Join-Path $src 'scripts\fetch-webview2.ps1') @('-Dest
 # Deviation: WSM_TEST_BASH names this PC's bash (the runner finds C:\Program Files\Git).
 # Deviation: WSM_VERSION_LABEL is the checked -Version, so the binaries show the installer's version.
 Step 'Configure'
-Exec 'configure' { cmake -S $src -B $build -G "Visual Studio 17 2022" -A x64 -DWSM_REQUIRE_BASH_TESTS=ON "-DWSM_TEST_BASH=$Bash" "-DWSM_VERSION_LABEL=$v" }
+Exec 'configure' { cmake -S $src -B $build -G "Visual Studio 17 2022" -A x64 -DWSM_REQUIRE_BASH_TESTS=ON -DHERMIT_REQUIRE_RELEASE_KEY=ON "-DWSM_TEST_BASH=$Bash" "-DWSM_VERSION_LABEL=$v" }
 
 # Deviation: -Jobs (half the cores by default) keeps the PC usable.
 Step 'Build native targets'
@@ -206,8 +208,12 @@ PS51 'verify-release.ps1' (Join-Path $src 'packaging\verify-release.ps1') @('-Di
 
 # Deviation: never uploads. The coordinator runs this command (owner approval per release).
 Step 'Create draft release'
-$notes = "Draft built locally by packaging/release-local.ps1 from $sha. Review the assets, docs/LEGAL.md sign-off and THIRD_PARTY_NOTICES.md before publishing. Hermit-$v-gpl-sources.zip is the corresponding source for the GPL/LGPL runtime components; see its SOURCES.txt."
+$notes = "Draft built locally by packaging/release-local.ps1 from $sha. Review the assets, docs/LEGAL.md sign-off and THIRD_PARTY_NOTICES.md before publishing. Hermit-$v-gpl-sources.zip is the corresponding source for the GPL/LGPL runtime components; see its SOURCES.txt. The sign job adds SHA256SUMS-$v.txt.sig; without it Hermit's updater does not offer this release."
 $pre = if ($v -match '-') { ' --prerelease' } else { '' }
 $list = ("Hermit-$v-win64.zip", "Hermit-Setup-$v.exe", "Hermit-$v-gpl-sources.zip", "SHA256SUMS-$v.txt" | ForEach-Object { '"{0}"' -f (Join-Path $assets $_) }) -join ' '
 Write-Host "Assets ready in $assets. Not uploaded. Draft command (push $sha first):"
 Write-Host "gh release create `"v$v`" $list --draft$pre --target $sha --title `"Hermit $v`" --notes `"$notes`""
+# Deviation (L-115): no sign job here. Without SHA256SUMS-<v>.txt.sig no Hermit offers the update.
+Write-Host "Then sign offline with the release private key (OpenSSL 3), on the PC that holds it:"
+Write-Host "  openssl pkeyutl -sign -rawin -inkey <release-key.pem> -in SHA256SUMS-$v.txt -out sig.bin"
+Write-Host "  base64 -w0 sig.bin > SHA256SUMS-$v.txt.sig && gh release upload `"v$v`" SHA256SUMS-$v.txt.sig"

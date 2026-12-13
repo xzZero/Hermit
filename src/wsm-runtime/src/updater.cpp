@@ -1,5 +1,6 @@
 #include "wsm/updater.hpp"
 #include "wsm/product.hpp"
+#include "wsm/release_key.hpp"
 #include "wsm/version.hpp"
 
 #include "wsm/ssh_private_key.hpp"
@@ -7,6 +8,13 @@
 #include <windows.h>
 #include <winhttp.h>
 #include <bcrypt.h>
+#include <wincrypt.h>
+
+extern "C" {
+#include "tweetnacl.h"
+}
+
+#pragma comment(lib, "crypt32.lib")
 
 #include <nlohmann/json.hpp>
 
@@ -99,25 +107,25 @@ bool https_get(const std::string& url_utf8, std::string* body, const fs::path& f
     return ok;
 }
 
-// A process that outlives hermitd (the installer closes it): no handle inheritance, outside
-// hermitd's job, no console window. Returns its process handle.
+// The installer, started directly (no shell, so nothing in its path is expanded): it outlives
+// hermitd (the installer closes it), so no handle inheritance and outside hermitd's job.
+// `cmdline` starts with the quoted full path of the program. Returns its process handle.
 void* launch_detached(const std::wstring& cmdline) {
     STARTUPINFOW si{}; si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
     std::wstring cl = cmdline;
     BOOL ok = CreateProcessW(nullptr, cl.data(), nullptr, nullptr, FALSE,
-                             CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB | CREATE_NEW_PROCESS_GROUP, nullptr, nullptr, &si, &pi);
-    if (!ok) ok = CreateProcessW(nullptr, cl.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP,
-                                 nullptr, nullptr, &si, &pi);
+                             CREATE_BREAKAWAY_FROM_JOB | CREATE_NEW_PROCESS_GROUP, nullptr, nullptr, &si, &pi);
+    if (!ok) ok = CreateProcessW(nullptr, cl.data(), nullptr, nullptr, FALSE, CREATE_NEW_PROCESS_GROUP, nullptr, nullptr, &si, &pi);
     if (!ok) return nullptr;
     CloseHandle(pi.hThread);
     return pi.hProcess;
 }
 
-std::wstring system_cmd() {
-    wchar_t dir[MAX_PATH] = {};
-    GetSystemDirectoryW(dir, MAX_PATH);
-    return std::wstring(dir) + L"\\cmd.exe";
+fs::path temp_dir() {
+    wchar_t tmp[MAX_PATH + 1] = {};
+    const DWORD n = GetTempPathW(MAX_PATH + 1, tmp);
+    return n && n <= MAX_PATH ? fs::path(std::wstring(tmp, n)) : fs::path();
 }
 
 struct SemVer {
@@ -223,6 +231,7 @@ std::optional<ReleaseInfo> pick_update(std::string_view releases_json, const std
         // Both files, from exactly this release of Hermit's own repository.
         const std::string base = std::string(wsm::product::kReleaseDownloadPrefix) + info.tag + "/";
         const std::string setup = "Hermit-Setup-" + info.version + ".exe", sums = "SHA256SUMS-" + info.version + ".txt";
+        const std::string sig = sums + ".sig";
         const auto assets = r.find("assets");
         if (assets == r.end() || !assets->is_array()) continue;
         for (const auto& a : *assets) {
@@ -230,8 +239,10 @@ std::optional<ReleaseInfo> pick_update(std::string_view releases_json, const std
             const std::string name = text(a, "name"), url = text(a, "browser_download_url");
             if (name == setup && url == base + setup) info.installer_url = url;
             if (name == sums && url == base + sums) info.sums_url = url;
+            if (name == sig && url == base + sig) info.sig_url = url;
         }
-        if (!info.installer_url.empty() && !info.sums_url.empty()) best = info;
+        // Unsigned releases are never offered: they could not be installed.
+        if (!info.installer_url.empty() && !info.sums_url.empty() && !info.sig_url.empty()) best = info;
     }
     if (best && !skipped.empty() && compare_versions(best->version, skipped) <= 0) return std::nullopt;
     return best;
@@ -252,12 +263,32 @@ std::string sha256_from_sums(std::string_view sums, const std::string& file_name
     return {};
 }
 
+bool verify_sums_signature(std::string_view sums, std::string_view sig_text, std::string_view key_hex) {
+    unsigned char key[32] = {};
+    if (key_hex.size() != 64 || key_hex.find_first_not_of("0123456789abcdef") != std::string_view::npos) return false;
+    for (size_t i = 0; i < 32; ++i) key[i] = static_cast<unsigned char>(std::stoi(std::string(key_hex.substr(i * 2, 2)), nullptr, 16));
+    while (!sig_text.empty() && std::isspace(static_cast<unsigned char>(sig_text.back()))) sig_text.remove_suffix(1);
+    if (sig_text.empty() || sig_text.size() > 100) return false;
+    // Exactly one base64 line holding the 64-byte signature.
+    unsigned char sig[64] = {};
+    DWORD size = sizeof(sig), skipped = 0, flags = 0;
+    if (sig_text.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=") != std::string_view::npos ||
+        !CryptStringToBinaryA(sig_text.data(), static_cast<DWORD>(sig_text.size()), CRYPT_STRING_BASE64, sig, &size, &skipped, &flags) ||
+        size != sizeof(sig))
+        return false;
+    std::vector<unsigned char> signed_message(sizeof(sig) + sums.size()), message(signed_message.size());
+    std::copy(sig, sig + sizeof(sig), signed_message.begin());
+    std::copy(sums.begin(), sums.end(), signed_message.begin() + sizeof(sig));
+    unsigned long long length = 0;
+    return crypto_sign_open(message.data(), &length, signed_message.data(), signed_message.size(), key) == 0;
+}
+
 bool check_due(int64_t now, int64_t last_checked) {
     return last_checked > now || now - last_checked >= 24 * 3600;
 }
 
 UpdaterIo default_updater_io() {
-    return {https_get, launch_detached};
+    return {https_get, launch_detached, wsm::kReleaseKeyHex};
 }
 
 std::string Updater::config(const char* name) const {
@@ -276,6 +307,12 @@ Updater::Updater(std::string wsm_root, UpdaterIo io) : root_(std::move(wsm_root)
     std::ifstream cached(config("update-releases.json"), std::ios::binary);
     releases_.assign(std::istreambuf_iterator<char>(cached), {});
     evaluate_locked();
+    // An installer that ended hermitd leaves its download behind (hermitd can't wait for it).
+    try {
+        for (const auto& d : fs::directory_iterator(temp_dir(), ec))
+            if (d.path().filename().wstring().rfind(L"Hermit-Update-", 0) == 0 && d.is_directory(ec)) fs::remove_all(d.path(), ec);
+    } catch (const fs::filesystem_error&) {
+    }
 }
 
 Updater::~Updater() {
@@ -466,11 +503,22 @@ bool Updater::install(std::string& error) {
         st_.error = error = message;
         return false;
     };
-    std::string e, sums;
+    if (io_.release_key.empty())
+        return fail("This Hermit build has no release signing key, so it can't check updates and the installer was not run. "
+                    "Download new versions from https://github.com/xzZero/Hermit/releases.");
+    std::string e, sums, sig;
     dir = make_private_update_dir(e);
     if (dir.empty()) return fail(e);
     if (!io_.get(r.sums_url, &sums, {}, 64u << 10, e))
-        return fail("Hermit couldn't download the checksum file of Hermit " + r.version + ". " + e);
+        return fail("Hermit couldn't download the checksum file of Hermit " + r.version + ". " + e + " The installer was not run.");
+    // The checksum file comes from the same release as the installer, so only its signature by
+    // the release key (made outside the build, see release.yml) shows it is Hermit's.
+    if (!io_.get(r.sig_url, &sig, {}, 1024, e))
+        return fail("Hermit couldn't download the signature of Hermit " + r.version + "'s checksum file. " + e +
+                    " The update was refused and the installer was not run.");
+    if (!verify_sums_signature(sums, sig, io_.release_key))
+        return fail("The signature of Hermit " + r.version + "'s checksum file doesn't verify with Hermit's release key. "
+                    "The update was refused and the installer was not run.");
     const std::string name = "Hermit-Setup-" + r.version + ".exe";
     const std::string expected = sha256_from_sums(sums, name);
     if (expected.empty())
@@ -493,12 +541,9 @@ bool Updater::install(std::string& error) {
         exe.resize(exe.size() * 2);
     }
     const fs::path bin = fs::path(exe).parent_path();
-    const std::wstring manager = (bin / wsm::product::kManagerExe).wstring();
-    // Interactive (the user sees the installer and Windows' own prompts), into this installation;
-    // then the download is removed and Hermit Manager opens again.
-    const std::wstring cmd = L"\"" + system_cmd() + L"\" /c \"start \"\" /wait \"" + setup.wstring() + L"\" /DIR=\"" +
-                             bin.parent_path().wstring() + L"\" & rmdir /s /q \"" + dir.wstring() + L"\" & start \"\" \"" +
-                             manager + L"\"\"";
+    // Interactive (the user sees the installer and Windows' own prompts), into this installation.
+    // /HERMITUPDATE=1 ticks the installer's "Launch Hermit" box (packaging/wsm-setup.iss).
+    const std::wstring cmd = L"\"" + setup.wstring() + L"\" /DIR=\"" + bin.parent_path().wstring() + L"\" /HERMITUPDATE=1";
     void* process = io_.launch ? io_.launch(cmd) : nullptr;
     if (!process) return fail("The installer couldn't be started.");
     // hermitd usually ends during the install (the installer closes it). When it does not

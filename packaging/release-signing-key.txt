@@ -1,0 +1,8 @@
+# Hermit's release signing public key: Ed25519, the 32-byte raw key as 64 lowercase hex digits.
+# hermitd installs an update only when the release's SHA256SUMS-<version>.txt.sig (made by the
+# release-signing job in .github/workflows/release.yml) verifies with this key, and
+# packaging/verify-release.ps1 checks the .sig with it. The private key never enters this
+# repository; it lives only in the "release-signing" environment's HERMIT_RELEASE_SIGNING_KEY secret.
+# "none" until the owner has generated the key pair: such builds refuse every update, and release
+# builds (-DHERMIT_REQUIRE_RELEASE_KEY=ON) refuse to configure.
+none
