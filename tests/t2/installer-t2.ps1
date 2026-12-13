@@ -22,7 +22,7 @@ param(
     [string]$InstallDir = 'H:\Hermit-installed',
     [string]$StoreDir = 'H:\Hermit-installed-store',
     [string]$OutDir,
-    [string]$Dist = (Join-Path $PSScriptRoot '..\..\dist\Hermit-0.3.2-win64')
+    [string]$Dist = (Join-Path $PSScriptRoot '..\..\dist\Hermit-0.3.3-win64')
 )
 $ErrorActionPreference = 'Stop'
 if (-not $OutDir) { $OutDir = "H:\Hermit-installer-t2\$Version" }

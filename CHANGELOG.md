@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.3 (unreleased)
+## 0.3.3
 
 User notes: [docs/release/0.3.3-notes.md](docs/release/0.3.3-notes.md).
 
