@@ -55,7 +55,7 @@ QEMU_PATCHES=(qemu-whpx-win10-compat.patch qemu-whpx-win10-startup-ipis.patch
   qemu-whpx-nested-virt-nonfatal.patch qemu-whpx-keep-vcpu0.patch qemu-whpx-win10-reset-state.patch
   qemu-usbdk-backend.patch qemu-vnc-60hz-refresh.patch
   qemu-display-latency.patch qemu-usb-kbd-1ms.patch qemu-hid-fkeys.patch
-  qemu-hid-consumer-volume.patch)
+  qemu-hid-consumer-volume.patch qemu-hid-held-keys.patch)
 M2V_PATCHES=(metal2vulkan-vk-incomplete.patch metal2vulkan-pascal.patch)
 # The second touches only crates/reims-ctl; the library and QEMU do not build it.
 REIMS_PATCHES=(reims-vgpu-use-patched-metal2vulkan.patch reims-ctl-windows-arm64-tcg.patch)

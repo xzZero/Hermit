@@ -1,0 +1,63 @@
+--- a/hw/input/hid.c
++++ b/hw/input/hid.c
+@@ -250,10 +250,28 @@ static void hid_keyboard_event(DeviceState *dev, QemuConsole *src,
+         }
+     }
+ 
++    if (evt->key.key < HID_HELD_KEYS) {
++        uint8_t *held = &hs->kbd_held[evt->key.key / 8];
++        uint8_t mask = 1 << (evt->key.key % 8);
++
++        if (evt->key.down && (*held & mask)) {
++            return;    /* already held: a second down changes nothing */
++        }
++        /*
++         * An up always ends the held state, even if the queue is full and
++         * drops it, so a later down of the key is queued again.
++         */
++        *held = evt->key.down ? *held | mask : *held & ~mask;
++    }
++
+     count = qemu_input_linux_to_scancode(evt->key.key, evt->key.down,
+                                          scancodes);
+     if (hs->n + count > QUEUE_LENGTH) {
+         trace_hid_kbd_queue_full();
++        if (evt->key.down && evt->key.key < HID_HELD_KEYS) {
++            /* dropped: not held, so its next down is queued */
++            hs->kbd_held[evt->key.key / 8] &= ~(1 << (evt->key.key % 8));
++        }
+         return;
+     }
+     for (i = 0; i < count; i++) {
+@@ -509,6 +527,7 @@ void hid_reset(HIDState *hs)
+         hs->kbd.modifiers = 0;
+         hs->consumer = 0;
+         hs->consumer_pending = false;
++        memset(hs->kbd_held, 0, sizeof(hs->kbd_held));
+         break;
+     case HID_MOUSE:
+     case HID_TABLET:
+--- a/include/hw/input/hid.h
++++ b/include/hw/input/hid.h
+@@ -15,6 +15,7 @@ typedef struct HIDPointerEvent {
+ #define QUEUE_LENGTH    16 /* should be enough for a triple-click */
+ #define QUEUE_MASK      (QUEUE_LENGTH-1u)
+ #define QUEUE_INCR(v)   ((v)++, (v) &= QUEUE_MASK)
++#define HID_HELD_KEYS   0x300 /* Linux KEY_CNT */
+ 
+ typedef struct HIDState HIDState;
+ typedef void (*HIDEventFunc)(HIDState *s);
+@@ -54,6 +55,13 @@ struct HIDState {
+     bool consumer_on;
+     bool consumer_pending;
+     uint8_t consumer;
++    /*
++     * Hermit: Linux keycodes whose down is queued and whose up is not. A repeated
++     * down of such a key is not queued again (the keyboard state ignores it), so
++     * a held key cannot fill the queue and make its own up event be dropped.
++     * Cleared with the keyboard state on reset. Not migrated.
++     */
++    uint8_t kbd_held[HID_HELD_KEYS / 8];
+ };
+ 
+ void hid_init(HIDState *hs, int kind, HIDEventFunc event);

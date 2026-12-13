@@ -34,6 +34,9 @@ qemu-hid-consumer-volume.patch (Hermit 0.3.2: usb-kbd gains a second HID interfa
   Control, with Volume Increment/Decrement; qcodes volumeup/volumedown go there instead of
   the keyboard page's 0x80/0x81, which macOS ignores. Interface 0, the boot keyboard, keeps
   its descriptors and 8-byte reports.)
+qemu-hid-held-keys.patch (Hermit: usb-kbd does not queue a second down of a key it already
+  holds, so a key held while the guest does not poll (Cmd+R through boot) cannot fill the
+  16-entry queue and make its own release be dropped, which left the key held in macOS.)
 
 The patches retain QEMU's GPL licensing. The baseline sources and patches are
 required to reproduce this QEMU binary; they do not change the macOS disk.
