@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.1 (unreleased)
+
+User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
+
+### Fixes
+
+- Fullscreen restore near the screen's edges: a left edge at x 0 is pressed after a real pointer
+  move, an edge left short by up to 40 points (Terminal's text rows) gets one more drag, drags the
+  app stops short end after 400 ms still instead of 1.5 s, and a newer placement of the same
+  window stops the one in progress (L-325).
+- A second press within the Windows double-click time on the same covered window no longer ends
+  the first press's hold; it follows the first at once.
+- A Mac window that changes in macOS by more than 20 points without a drag of Hermit's own is
+  logged, with the left button as last sent to macOS (L-610 diagnostics).
+
 ## 0.3.0 (unreleased)
 
 First Hermit release: a fork of WSM 0.2.6 that runs macOS in QEMU with WHPX and shows Mac apps
