@@ -26,6 +26,7 @@ struct GuestSetupFiles {
     std::string plist;       // com.hermit.boot.plist
     std::string git_credential;   // git-credential-hermit.sh (P4 E3)
     std::string sim;              // hmt-sim.sh (P7-A)
+    std::string raise;            // hmt-raise.js (stacked windows, built into hmt-raise.app)
 };
 
 // Reads the files from the agent folder (<root>\src\wsm-guest\agent); nullopt if one is missing.

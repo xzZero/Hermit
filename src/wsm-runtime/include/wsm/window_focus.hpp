@@ -27,19 +27,57 @@ inline HeldClick held_click(uint32_t pid, const std::vector<FocusBounds>& window
 // One guest raise (`open -b`) at a time, newest target wins: a request made while one runs
 // replaces any older waiting one, so the last app asked for is the last one raised. The caller
 // holds a lock; request() true means start a worker, which calls next() until it is empty.
+template <class T = std::string>
 struct RaiseQueue {
-    std::string pending;
+    T pending{};
     bool busy = false;
-    bool request(std::string bundle) {
-        pending = std::move(bundle);
+    bool request(T target) {
+        pending = std::move(target);
         if (busy) return false;
         return busy = true;
     }
-    std::optional<std::string> next() {
-        if (pending.empty()) { busy = false; return std::nullopt; }
+    std::optional<T> next() {
+        if (pending == T{}) { busy = false; return std::nullopt; }
         return std::exchange(pending, {});
     }
 };
+// A raise of the app (wid 0: `open -b`), or of one of its windows through the guest helper
+// hmt-raise (stacked windows: no title spot to click); close: hmt-raise also closes that window.
+struct RaiseRequest {
+    std::string bundle;
+    uint32_t pid = 0, wid = 0;
+    bool close = false;
+    bool operator==(const RaiseRequest&) const = default;
+};
+// Raises within 300 ms of the last one are skipped for the same window only (a second title click
+// there would be a double click); another window of the same app is raised at once.
+inline bool raise_gate_skips(uint32_t last_wid, int64_t last_ms, uint32_t wid, int64_t now) {
+    return last_wid == wid && now - last_ms < 300;
+}
+// hmt-raise's answer, the last "hmt-raise: <nonce> <word>" line of the command's output: ok, noperm
+// (Accessibility is off for hmt-raise in macOS), or anything else (missed, error, no helper). An
+// answer without this request's nonce (an older run's) is a failure.
+enum class GuestRaise { Raised, NoPermission, Failed };
+inline GuestRaise parse_guest_raise(const std::string& out, const std::string& nonce) {
+    const std::string tag = "hmt-raise: " + nonce + " ";
+    const auto at = out.rfind("hmt-raise: ");
+    if (nonce.empty() || at == std::string::npos || out.compare(at, tag.size(), tag) != 0) return GuestRaise::Failed;
+    std::string word = out.substr(at + tag.size());
+    word = word.substr(0, word.find_first_of("\r\n"));
+    return word == "ok" ? GuestRaise::Raised : word == "noperm" ? GuestRaise::NoPermission : GuestRaise::Failed;
+}
+// After hmt-raise: without a raise the app is raised as before (`open -b`); the first "no
+// permission" also shows the Accessibility hint (hint_shown keeps it to once).
+struct RaiseFollowUp { bool open_app = false, hint = false; };
+// After "no permission" (at noperm_ms; 0: never) hmt-raise is not started again for 5 min: the app
+// is raised at once instead of after a 1-3 s helper start. Then it is asked again, in case the user
+// allowed it meanwhile.
+inline bool helper_due(int64_t noperm_ms, int64_t now) { return noperm_ms == 0 || now - noperm_ms >= 300000; }
+inline RaiseFollowUp raise_follow_up(GuestRaise r, bool& hint_shown) {
+    if (r == GuestRaise::Raised) return {};
+    const bool hint = r == GuestRaise::NoPermission && !std::exchange(hint_shown, true);
+    return {true, hint};
+}
 inline bool guest_point_covered(int x, int y, int z, const std::vector<FocusBounds>& windows) {
     for (const auto& w : windows)
         if (w.z > z && x >= w.x && y >= w.y && x < w.x + w.w && y < w.y + w.h) return true;

@@ -204,6 +204,8 @@ public:
     // Shared clipboard (text). on_guest_clipboard is called when a Mac app copies text;
     // set_guest_clipboard puts Windows' clipboard text on the Mac pasteboard.
     void set_on_guest_clipboard(std::function<void(const std::string&)> f) { on_guest_clipboard_ = std::move(f); }
+    // A one-time hint for the user (title, text), e.g. as a tray balloon. Set before start().
+    void set_on_notice(std::function<void(const std::wstring&, const std::wstring&)> f) { on_notice_ = std::move(f); }
     void set_guest_clipboard(const std::string& text);
     // The Windows shares in macOS at ~/Windows/<name> and /Volumes/<name> (WebDavServer's URL);
     // mounted each time the runtime comes up, unmounted when switched off. Safe to call any time.
@@ -306,7 +308,9 @@ private:
     bool lookup(uint64_t host_id, GuestWin& out) const;
     bool focus_guest_window(const GuestWin& window, bool pointer_click = false, int x = 0, int y = 0);
     std::vector<FocusBounds> focus_windows() const;
-    void request_raise(const std::string& bundle);
+    // wid != 0: that window through hmt-raise first (stacked windows), the app if that fails.
+    void request_raise(const std::string& bundle, uint32_t pid = 0, uint32_t wid = 0);
+    bool raise_window(const RaiseRequest& r);
     std::string held_press(const std::vector<std::string>& batches, size_t at,
                            const std::function<bool(const std::string&)>& send);
     std::string abs_events(int gx, int gy) const;
@@ -459,9 +463,13 @@ private:
     // and clearing sh_.proc, so stop() never terminates a closed handle.
     std::atomic<bool> stopped_{false};
     std::atomic<int64_t> last_raise_ms_{0};
-    std::atomic<uint32_t> last_raise_pid_{0};
+    std::atomic<uint32_t> last_raise_wid_{0};
     std::mutex raise_mu_;
-    RaiseQueue raise_q_;
+    RaiseQueue<RaiseRequest> raise_q_;
+    bool raise_hint_shown_ = false;    // guarded by raise_mu_
+    int64_t raise_noperm_ms_ = 0;      // last "no permission" from hmt-raise (raise_mu_)
+    bool raise_failure_logged_[2] = {};   // no permission, other failure: logged once each (raise_mu_)
+    std::function<void(const std::wstring&, const std::wstring&)> on_notice_;
     std::atomic<uint32_t> suppressed_buttons_{0};
     float wheel_remainder_ = 0; // host UI thread; retain precise touchpad deltas
     float wheel_remainder_x_ = 0; // the same for horizontal scrolling (P6 N1)

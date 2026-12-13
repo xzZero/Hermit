@@ -76,6 +76,7 @@ std::string read_file_text(const std::string& path) {
 
 // Tray clicks and console Ctrl+C / close land here; main's loop is the only place that acts.
 std::atomic<int> g_tray_request{-1};
+std::atomic<wsm::runtime::TrayIcon*> g_tray{nullptr};   // set once the tray icon runs; lives until ExitProcess
 
 void request_tray_action(wsm::runtime::TrayAction action) {
     // L-326: from the Quit request until this process exits (the handle is never closed), a
@@ -341,6 +342,9 @@ int main() {
     clipboard.set_enabled(!std::filesystem::exists(std::filesystem::path(wsm_root) / "runtime" / "config" / "clipboard-off"));
     clipboard.start([&](const std::string& text) { streamer.set_guest_clipboard(text); });
     streamer.set_on_guest_clipboard([&](const std::string& text) { clipboard.set_host_text(text); });
+    streamer.set_on_notice([](const std::wstring& title, const std::wstring& text) {
+        if (auto tray = g_tray.load()) tray->notify(title, text);
+    });
 
     // (The old in-guest agent bridge isn't started: windows, input and launching go through the
     // streamer, and nothing listens on the agent port, so it only spun reconnecting.)
@@ -693,6 +697,7 @@ int main() {
 
     wsm::runtime::TrayIcon tray;
     tray.start([](wsm::runtime::TrayAction action) { request_tray_action(action); });
+    g_tray.store(&tray);
     updater.set_notifier([&tray](const std::string& version) {
         const std::wstring v(version.begin(), version.end());   // a checked tag: ASCII only
         tray.notify(L"Hermit " + v + L" is available", L"Open Hermit to read the notes and install it.");

@@ -20,6 +20,11 @@ User notes: [docs/release/0.3.3-notes.md](docs/release/0.3.3-notes.md).
 - New `[user] passwordlessSudo` (default true), also a switch on Settings > Interop: writes or
   removes `/etc/sudoers.d/wsm` (checked with `visudo`, one rename). Off is refused until the
   privileged login works, and the guest script removes the rule only over that login.
+- `hmt-raise` requests (L-4.1/L-9.1): hermitd writes `raise.req` as root, over the privileged
+  login, into `/var/run/hermit` (root:wheel, 755; the file 644, written whole and renamed).
+  `hmt-raise` reads requests only from there and refuses a request folder or file that is not
+  root's or is writable by group or others, so no other process of the macOS user can make it raise
+  or close a window. `raise.out` stays in the user's cache folder, with the per-request nonce.
 
 ### Fixes
 
@@ -30,6 +35,14 @@ User notes: [docs/release/0.3.3-notes.md](docs/release/0.3.3-notes.md).
   shell starts after `stop()`. The wait for detached helpers at destruction is bounded (60 s):
   past it Hermit logs the count to `logs\runtime.log` and exits instead of freeing the streamer
   under them.
+- Typing now reaches the Mac window that is in front on Windows when the app's windows are stacked
+  exactly on top of each other in macOS (for example Terminal restoring saved windows). Hermit
+  brings that window to the front with its helper `hmt-raise`, which needs a one-time
+  Accessibility permission in macOS; without it, Hermit raises the app as before and shows a
+  hint once. Switching quickly between two windows of the same app raises both.
+- Close works for a Mac window stacked exactly under another window of the same app (L-604).
+  Hermit closes that very window through its helper `hmt-raise`. Without the Accessibility
+  permission for `hmt-raise`, Hermit raises the app and clicks the red button as before.
 
 ### Build
 

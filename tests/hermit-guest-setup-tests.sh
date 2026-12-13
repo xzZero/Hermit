@@ -31,6 +31,17 @@ export PATH="$base/bin:$PATH" HERMIT_NS_LOG="$base/ns.log"
 # P4 E3: git may be the Command Line Tools stub (it opens an install dialog): the setup never calls it.
 printf '#!/bin/sh\ntouch "%s/git-called"\nexit 99\n' "$base" > "$base/bin/git"
 chmod +x "$base/bin/git"
+# hmt-raise.app's build tools (macOS only): osacompile logs each build and fails on request.
+cat > "$base/bin/osacompile" <<'STUB'
+#!/bin/sh
+echo build >> "$HERMIT_TEST_ROOT/osacompile.log"
+[ -z "${HERMIT_OSA_FAIL-}" ] || exit 1
+while [ $# -gt 1 ] && [ "$1" != -o ]; do shift; done
+mkdir -p "$2/Contents/Resources" && touch "$2/Contents/Info.plist"
+STUB
+printf '#!/bin/sh\nexit 0\n' > "$base/bin/plutil"
+printf '#!/bin/sh\nexit 0\n' > "$base/bin/codesign"
+chmod +x "$base/bin/osacompile" "$base/bin/plutil" "$base/bin/codesign"
 # The user's own ~/.gitconfig: kept byte for byte around Hermit's block.
 printf '[user]\n\tname = Someone\n[credential]\n\thelper = osxkeychain\n' > "$base/home/.gitconfig"
 cp "$base/home/.gitconfig" "$base/gitconfig.orig"
@@ -44,6 +55,17 @@ check test "$(cat "$base/home/.gitconfig")" = "$(cat "$base/gitconfig.orig"; pri
 sh -s < "$first" > /dev/null 2>&1 || { echo "FAIL first run again"; fail=1; }
 check test "$(grep -c '^# >>> hermit >>>$' "$base/home/.gitconfig")" = 1
 check test "$(grep -c 'git-credential-hermit' "$base/home/.gitconfig")" = 1
+# hmt-raise.app: built once with its script inside; an unchanged script is not built again (macOS
+# ties the Accessibility permission to that build). A failed build only warns.
+raise_app=$base/usr/local/hermit/libexec/hmt-raise.app
+check grep -q '^// hmt-raise:' "$raise_app/Contents/Resources/hmt-raise.js"
+check test "$(wc -l < "$base/osacompile.log")" = 1
+rm -rf "$raise_app"
+HERMIT_OSA_FAIL=1 sh -s < "$first" > "$base/out-osa" 2>&1 || { echo "FAIL: a failed hmt-raise build failed the setup"; fail=1; }
+check grep -q 'warning: hmt-raise was not built' "$base/out-osa"
+check test ! -e "$raise_app"
+sh -s < "$first" > /dev/null 2>&1 || { echo "FAIL first run after the failed build"; fail=1; }
+check test -f "$raise_app/Contents/Resources/hmt-raise.js"
 check test "$(readlink "$base/Volumes/C")" = /Users/wsm/Windows/C
 check test "$(readlink "$base/Volumes/D")" = /Users/wsm/Windows/D
 check test "$(readlink "$base/Volumes/proj b")" = "/Users/wsm/Windows/proj b"

@@ -49,6 +49,7 @@
 #include <cstdlib>
 #include <cctype>
 #include <set>
+#include <random>
 
 namespace wsm::runtime {
 
@@ -1480,19 +1481,20 @@ bool WindowStreamer::focus_guest_window(const GuestWin& g, bool pointer_click, i
     if (pointer_click && !guest_point_covered(x, y, g.z, windows)) return true;
     if (!pointer_click && std::none_of(windows.begin(), windows.end(), [&](const auto& w){return w.z > g.z;})) return true;
     const auto now = now_ms();
-    if (last_raise_pid_.load() == g.pid && now - last_raise_ms_.load() < 300) return true;
+    if (raise_gate_skips(last_raise_wid_.load(), last_raise_ms_.load(), g.wid, now)) return true;
     if (auto point = visible_title_point({g.x,g.y,g.w,g.h,g.z}, windows, sw, sh)) {
         // This activates the real guest window in HID order before the actual
         // click, rather than waiting behind a potentially slow SSH/open call.
-        last_raise_pid_ = g.pid; last_raise_ms_ = now;
+        last_raise_wid_ = g.wid; last_raise_ms_ = now;
         queue_abs(point->first, point->second);
         queue_events("E{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"left\"}}");
         queue_events("E{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"left\"}}");
         return true;
     }
-    // Completely covered: activate first and consume this click, so it cannot
-    // operate a different application underneath the independent host window.
-    if (!g.bundle.empty()) request_raise(g.bundle);
+    // Completely covered (stacked windows): raise this very window through hmt-raise, or the app
+    // if that fails, and consume this click, so it cannot operate a different window underneath.
+    stream_log(root_) << "focus " << g.wid << " (pid " << g.pid << "): no title spot, asking hmt-raise\n";
+    if (!g.bundle.empty()) request_raise(g.bundle, g.pid, g.wid);
     return false;
 }
 
@@ -1507,22 +1509,64 @@ std::vector<FocusBounds> WindowStreamer::focus_windows() const {
 // L-608: every guest raise goes through one worker, newest target wins (RaiseQueue). Detached
 // `open -b` threads used to race on the shared shell, and a 300 ms gate dropped the newer one,
 // so a click on A then B could end with A in front.
-void WindowStreamer::request_raise(const std::string& bundle) {
+void WindowStreamer::request_raise(const std::string& bundle, uint32_t pid, uint32_t wid) {
     {
         std::lock_guard<std::mutex> lk(raise_mu_);
-        if (!raise_q_.request(bundle)) return;
+        if (!raise_q_.request({bundle, pid, wid})) return;
     }
     bg_.run([this] {
         for (;;) {
-            std::optional<std::string> next;
+            std::optional<RaiseRequest> next;
+            bool due = false;
             {
                 std::lock_guard<std::mutex> lk(raise_mu_);
                 next = raise_q_.next();
+                due = helper_due(raise_noperm_ms_, now_ms());
             }
             if (!next) return;
-            quick_root(gui_open_command(*next), nullptr, 15000);
+            if (next->wid && due && raise_window(*next)) continue;   // raised: no `open -b`
+            quick_root(gui_open_command(next->bundle), nullptr, 15000);
         }
     });
+}
+
+// hmt-raise: true when it raised the window. Otherwise the caller raises the app as before; each
+// kind of failure is logged once, and "no permission" shows the Accessibility hint once.
+bool WindowStreamer::raise_window(const RaiseRequest& r) {
+    std::random_device rd;   // MSVC: rand_s, a CSPRNG
+    char nonce[33];
+    std::snprintf(nonce, sizeof nonce, "%08x%08x%08x%08x", rd(), rd(), rd(), rd());
+    std::string out;
+    quick_root(guest_raise_command(r.pid, r.wid, nonce, r.close), &out, 8000);
+    const GuestRaise result = parse_guest_raise(out, nonce);
+    RaiseFollowUp follow;
+    bool log = false;
+    const std::string marker = root_ + "\\runtime\\config\\accessibility-hint-shown";
+    {
+        std::lock_guard<std::mutex> lk(raise_mu_);
+        // Shown once per Hermit data folder, also across restarts.
+        if (!raise_hint_shown_) raise_hint_shown_ = std::filesystem::exists(marker);
+        follow = raise_follow_up(result, raise_hint_shown_);
+        raise_noperm_ms_ = result == GuestRaise::NoPermission ? now_ms() : 0;
+        if (result != GuestRaise::Raised) log = !std::exchange(raise_failure_logged_[result == GuestRaise::NoPermission ? 0 : 1], true);
+    }
+    if (log) {
+        std::string tail = out.size() > 200 ? out.substr(out.size() - 200) : out;
+        std::replace(tail.begin(), tail.end(), '\n', ' ');
+        std::erase(tail, '\r');
+        stream_log(root_) << "hmt-raise for window " << r.wid << ": "
+                          << (result == GuestRaise::NoPermission ? "no Accessibility permission" : "failed (" + tail + ")")
+                          << "; raising the app instead (logged once)\n";
+    }
+    if (follow.hint) {
+        std::ofstream(marker).put('1');
+        if (on_notice_)
+            on_notice_(L"Hermit: allow window focus in macOS",
+                       L"So typing goes to the Mac window you pick when an app's windows are stacked, allow "
+                       L"hmt-raise once in macOS: System Settings > Privacy & Security > Accessibility. "
+                       L"If it is not listed, add /usr/local/hermit/libexec/hmt-raise.app with +.");
+    }
+    return !follow.open_app;
 }
 
 namespace {
@@ -2108,7 +2152,7 @@ std::string WindowStreamer::held_press(const std::vector<std::string>& batches, 
     const bool front = app_in_front(pid, focus_windows());
     if (!plan.deliver) {
         stream_log(root_) << "held press for pid " << pid << ": dropped (covered, no title spot) after " << waited << " ms\n";
-        if (!w.bundle.empty()) request_raise(w.bundle);
+        if (!w.bundle.empty()) request_raise(w.bundle, pid, wid);
         return {};
     }
     if (plan.title) {
@@ -2689,15 +2733,24 @@ bool WindowStreamer::on_window_action(const proto::WindowActionEvent& ev) {
         // this window to the front first, then click. L-604: `open -b` raises the app's front
         // window, not this one (7 Terminal windows restored at boot: Close did nothing), so a
         // visible spot of its title bar that is plain bar (hit_caption, not a control on it) is
-        // clicked; `open -b` only when there is none.
+        // clicked. When there is none, hmt-raise closes it by number (Accessibility); `open -b` and
+        // the red button only when hmt-raise cannot (no permission, an old guest, a failure).
         const uint64_t host_id = kIdBase | g.wid;
         const auto title = visible_title_point({g.x, g.y, g.w, g.h, g.z}, windows, sw, sh,
             [&](int px, int py) { return hit_caption(host_id, px - g.x, py - g.y) == 2; });   // HTCAPTION
         if (title) stream_log(root_) << "close " << g.wid << ": raise by its title at " << title->first << "," << title->second << "\n";
-        else stream_log(root_) << "close " << g.wid << ": no visible title spot, raise the app (open -b)\n";
-        bg_.run([this, bundle = g.bundle, wid = g.wid, seen = g.buttons_seen, geo, x, y, click, title] {
+        else stream_log(root_) << "close " << g.wid << ": no visible title spot, asking hmt-raise\n";
+        bg_.run([this, bundle = g.bundle, pid = g.pid, wid = g.wid, seen = g.buttons_seen, geo, x, y, click, title] {
             if (title) click(title->first, title->second);
-            else quick_root(gui_open_command(bundle), nullptr, 15000);
+            else {
+                bool due = false;
+                {
+                    std::lock_guard<std::mutex> lk(raise_mu_);
+                    due = helper_due(raise_noperm_ms_, now_ms());
+                }
+                if (due && raise_window({bundle, pid, wid, true})) return;   // closed by hmt-raise
+                quick_root(gui_open_command(bundle), nullptr, 15000);
+            }
             if (seen) { Sleep(300); click(x, y); return; }
             // Up to ~1 s for a frame of the window in front that shows the coloured buttons (a
             // title click does not wait for the guest as `open` does); then the red button from

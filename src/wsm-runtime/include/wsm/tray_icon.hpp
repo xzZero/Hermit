@@ -26,22 +26,23 @@ public:
             window_.store(nullptr);
         });
     }
-    // A one-off notice from the tray icon; clicking it opens Hermit.
-    void notify(const std::wstring& title, const std::wstring& text) {
-        HWND window = window_.load();
-        if (!window) return;
-        NOTIFYICONDATAW data{}; data.cbSize = sizeof(data); data.hWnd = window; data.uID = 1;
-        data.uFlags = NIF_INFO; data.dwInfoFlags = NIIF_INFO;
-        wcsncpy_s(data.szInfoTitle, title.c_str(), _TRUNCATE);
-        wcsncpy_s(data.szInfo, text.c_str(), _TRUNCATE);
-        Shell_NotifyIconW(NIM_MODIFY, &data);
-    }
     void stop() {
         // Startup and shutdown can race when HTTP binding fails immediately.
         if (!thread_.joinable()) return;
         stopping_ = true;
         if (auto window = window_.load()) PostMessageW(window, WM_CLOSE, 0, 0);
         thread_.join();
+    }
+    // A balloon from the tray icon (Windows shows it as a notification; clicking it opens Hermit).
+    // False before the icon exists.
+    bool notify(const std::wstring& title, const std::wstring& text) {
+        HWND window = window_.load();
+        if (!window) return false;
+        NOTIFYICONDATAW data{}; data.cbSize = sizeof(data); data.hWnd = window; data.uID = 1;
+        data.uFlags = NIF_INFO; data.dwInfoFlags = NIIF_INFO;
+        wcsncpy_s(data.szInfoTitle, title.c_str(), _TRUNCATE);
+        wcsncpy_s(data.szInfo, text.c_str(), _TRUNCATE);
+        return Shell_NotifyIconW(NIM_MODIFY, &data) != FALSE;
     }
 private:
     void add_icon(HWND window) {

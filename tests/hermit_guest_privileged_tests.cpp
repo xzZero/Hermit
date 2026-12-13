@@ -91,6 +91,16 @@ int main() {
     const std::string uau = recover_runtime_account_command(42);
     CHECK(!has(uau, "sudo") && has(uau, "kill -TERM 42") && has(uau, "touch \"$M\""));
 
+    // L-4.1/L-9.1: hmt-raise's request is written by root, over the root channel, into a folder
+    // only root can write; hmt-raise itself still runs as the macOS user (launchctl asuser).
+    const std::string raise = root_command(guest_raise_command(2518, 57, "0123456789abcdef0123456789abcdef", true));
+    CHECK(raise.rfind("sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/root ", 0) == 0);
+    CHECK(has(raise, "/bin/zsh -f -c '"));
+    CHECK(has(raise, "chown root:wheel \"$r\" && chmod 755 \"$r\""));
+    CHECK(has(raise, "2518 57 0123456789abcdef0123456789abcdef close'\\'' > \"$r/raise.req.new\""));
+    CHECK(has(raise, "/bin/launchctl asuser $(id -u wsm) /usr/bin/sudo -n -u wsm /usr/bin/open -W -g "));
+    CHECK(!has(raise, "sudo -n /bin/launchctl"));
+
     std::cout << "hermit_guest_privileged_tests passed\n";
     return 0;
 }

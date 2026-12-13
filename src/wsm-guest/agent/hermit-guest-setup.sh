@@ -17,7 +17,7 @@
 #   HERMIT_GIT_CREDENTIALS "true": the Git credential helper and its ~/.gitconfig block (P4 E3,
 #                        [interop] gitCredentials); anything else removes both
 #   hermit_payload_hmtpath, hermit_payload_sim, hermit_payload_interop, hermit_payload_boot, hermit_payload_plist,
-#   hermit_payload_git_credential
+#   hermit_payload_git_credential, hermit_payload_raise
 #                        functions that print the files to install
 #   HERMIT_SETUP_PART     "root" (system files), "user" (the files in the user's home: cache
 #                        folder, interop token, ~/.gitconfig block); unset: both (host tests)
@@ -68,6 +68,28 @@ install_payload hermit_payload_paths "$root/etc/paths.d/hermit" 644 || exit 1
 # Boot hook: runs /etc/hermit.conf's boot.command as root at the next boot.
 install_payload hermit_payload_boot "$libexec/hermit-boot.sh" 755 || exit 1
 install_payload hermit_payload_plist "$root/Library/LaunchDaemons/com.hermit.boot.plist" 644 || exit 1
+
+# hmt-raise.app: raises a stacked window by its number through Accessibility (hmt-raise.js). An
+# applet started by LaunchServices, so the user allows Accessibility for hmt-raise itself. It is
+# rebuilt only when its script changed: macOS ties that permission to this exact build. Without
+# osacompile it only warns; hermitd then raises the app as before.
+raise_app=$libexec/hmt-raise.app
+hermit_payload_raise > "$tmp/hmt-raise.js" || exit 1
+if ! cmp -s "$tmp/hmt-raise.js" "$raise_app/Contents/Resources/hmt-raise.js"; then
+    (
+    osacompile -l JavaScript -o "$tmp/hmt-raise.app" "$tmp/hmt-raise.js" &&
+    plist=$tmp/hmt-raise.app/Contents/Info.plist &&
+    plutil -replace CFBundleIdentifier -string com.hermit.hmt-raise "$plist" &&
+    plutil -replace LSUIElement -bool true "$plist" &&
+    cp "$tmp/hmt-raise.js" "$tmp/hmt-raise.app/Contents/Resources/hmt-raise.js" &&
+    codesign -f -s - "$tmp/hmt-raise.app" &&
+    $sudo rm -rf "$raise_app" && $sudo cp -R "$tmp/hmt-raise.app" "$raise_app" &&
+    { [ -n "$root" ] || $sudo chown -R root:wheel "$raise_app"; } &&
+    # One start now, in the background: the first start of a new app can be slow (49 s once on a busy
+    # Tahoe guest), longer than hermitd waits. Its old request is stale, so nothing is raised.
+    { [ -n "$root" ] || $sudo /bin/launchctl asuser "$(id -u wsm)" $sudo -u wsm /usr/bin/open -g "$raise_app" & }
+    ) > "$tmp/raise.log" 2>&1 || { echo "hermit-guest-setup: warning: hmt-raise was not built" >&2; cat "$tmp/raise.log" >&2; }
+fi
 
 # The share table for hmtpath ("name<TAB>Windows root" per line).
 hermit_payload_shares() { printf '%s' "${HERMIT_SHARES-}"; }

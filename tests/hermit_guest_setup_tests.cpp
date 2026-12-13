@@ -78,6 +78,41 @@ int main() {
     CHECK(in.find("hermit_payload_interop() {") != std::string::npos);
     // P7-A: the iOS Simulator helper rides along as /usr/local/hermit/bin/hmt-sim.
     CHECK(in.find("hermit_payload_sim() {\ncat <<'HERMIT_PAYLOAD_END'\n#!/bin/sh\n# hmt-sim (P7)") != std::string::npos);
+    // Stacked windows: hmt-raise's script, built into /usr/local/hermit/libexec/hmt-raise.app.
+    CHECK(in.find("hermit_payload_raise() {\ncat <<'HERMIT_PAYLOAD_END'\n// hmt-raise:") != std::string::npos);
+    CHECK(in.find(files->setup) > in.find("hermit_payload_raise() {"));
+    // L-604: "<pid> <wid> <nonce> close" presses that window's close button (AXCloseButton, AXPress).
+    CHECK(files->raise.find("a[3] === 'close'") != std::string::npos);
+    CHECK(files->raise.find("$('AXCloseButton')") != std::string::npos && files->raise.find("$('AXPress')") != std::string::npos);
+    // L-9.2: it presses the close button of the app's main window only, and only when that window's
+    // position and size match the target's window-server bounds; never the element it raised last.
+    CHECK(files->raise.find("$('AXMainWindow')") != std::string::npos);
+    CHECK(files->raise.find("'AXPosition'") != std::string::npos && files->raise.find("'AXSize'") != std::string::npos);
+    CHECK(files->raise.find("kCGWindowBounds") != std::string::npos);
+    CHECK(files->raise.find("pressClose(raised)") == std::string::npos);
+    // L-4.2: the answer carries the request's nonce, and the helper stops within hermitd's 8 s wait
+    // (a 4 s deadline from the request, at most 5 windows tried).
+    CHECK(files->raise.find("nonce + ' ' + result") != std::string::npos);
+    CHECK(files->raise.find("age() > 4") != std::string::npos && files->raise.find("k < 5") != std::string::npos);
+    // L-4.1/L-9.1: the request comes only from /var/run/hermit, which only root can write; a file
+    // or folder that is not root's, not a plain file or folder, or writable by group or others is
+    // refused before it is read. The answer stays in the user's cache folder.
+    CHECK(files->raise.find("reqDir = '/var/run/hermit/'") != std::string::npos);
+    CHECK(files->raise.find("rootOnly(reqDir, 'NSFileTypeDirectory') && rootOnly(path, 'NSFileTypeRegular')") != std::string::npos);
+    CHECK(files->raise.find("a.NSFileOwnerAccountID === 0") != std::string::npos);
+    CHECK(files->raise.find("(a.NSFilePosixPermissions & 0o022) === 0") != std::string::npos);
+    CHECK(files->raise.find("rootOnly(") < files->raise.find("stringWithContentsOfFileEncodingError"));
+    CHECK(files->raise.find("raise(reqDir, req)") != std::string::npos);
+    // The AXWindows list reaches JXA as a JS array on Tahoe (objectAtIndex is undefined there; owner
+    // VM run 2026-12-13) or as an NSArray: both become a JS array before an element is used.
+    CHECK(files->raise.find("if (Array.isArray(x)) return x;") != std::string::npos);
+    CHECK(files->raise.find("list.push(x.objectAtIndex(j))") != std::string::npos);
+    CHECK(files->raise.find("wins.objectAtIndex") == std::string::npos && files->raise.find("wins.count") == std::string::npos);
+    CHECK(files->raise.find("'/Library/Caches/Hermit/'") != std::string::npos);
+    // The warm-up start after a build opens hmt-raise as the macOS user, not as root (the root part
+    // of the setup runs as root, so $(id -u) would be 0).
+    CHECK(files->setup.find("asuser \"$(id -u wsm)\" $sudo -u wsm /usr/bin/open -g") != std::string::npos);
+    CHECK(files->setup.find("asuser \"$(id -u)\"") == std::string::npos);
     CHECK(in.find(files->setup) != std::string::npos && in.find(files->setup) > in.find("hermit_payload_plist() {"));
     CHECK(guest_setup_stdin(*files, {}, false, kToken, 17521, "v").rfind("HERMIT_SHARES=''\nHERMIT_APPEND_PATH='false'\n", 0) == 0);
 
@@ -90,6 +125,9 @@ int main() {
     CHECK(rejected(broken, kSecond, kToken));
     broken = *files;
     broken.sim += "\nHERMIT_PAYLOAD_END\n";
+    CHECK(rejected(broken, kSecond, kToken));
+    broken = *files;
+    broken.raise += "\nHERMIT_PAYLOAD_END\n";
     CHECK(rejected(broken, kSecond, kToken));
 
     {   // P4 D1: the developer tools stdin. No consent, no "yes"; a quote never reaches the guest.
