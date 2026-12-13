@@ -410,9 +410,9 @@ void WindowStreamer::set_guest_clipboard(const std::string& text) {
         if (text == last_clip_) return;                            // came from the guest
         last_clip_ = text;
     }
-    std::thread([this, text] {
+    bg_.run([this, text] {
         quick("printf %s '" + b64_encode(text) + "' | base64 -D | LANG=en_US.UTF-8 pbcopy", nullptr, 15000);
-    }).detach();
+    });
 }
 
 bool WindowStreamer::launch_app(const std::string& app, std::string& err) {
@@ -448,7 +448,7 @@ bool WindowStreamer::launch_app(const std::string& app, std::string& err) {
         // P5 W4 (L-20): no window 45 s after the request, open it once more. "open" on an app that
         // still runs only activates it, so a slow app is not started twice. The list watcher drops
         // the pending entry when a window shows; a newer request for the app replaces it.
-        std::thread([this, app, asked_ms] {
+        bg_.run([this, app, asked_ms] {
             while (running_.load() && !should_relaunch(asked_ms, now_ms(), false, 0)) Sleep(1000);
             bool has_window;
             {
@@ -459,7 +459,7 @@ bool WindowStreamer::launch_app(const std::string& app, std::string& err) {
             if (!running_.load() || !should_relaunch(asked_ms, now_ms(), has_window, 0)) return;
             stream_log(root_) << "relaunch " << app << ": no window after 45 s\n";
             quick(gui_open_command(app), nullptr, 30000);
-        }).detach();
+        });
     }
     return true;
 }
@@ -482,7 +482,7 @@ void WindowStreamer::set_share(const std::string& url, bool on) {
         share_url_ = url;
         share_on_ = on;
     }
-    if (watching_.load()) std::thread([this] { mount_share(); }).detach();
+    if (watching_.load()) bg_.run([this] { mount_share(); });
 }
 
 namespace {
@@ -525,7 +525,7 @@ void WindowStreamer::open_dropped_files(uint64_t host_window_id, const std::vect
     { std::lock_guard<std::mutex> lk(share_mu_); share_on = share_on_ && !share_url_.empty(); }
     const std::string bundle = g.bundle;
     std::vector<std::wstring> list = paths;
-    std::thread([this, bundle, list, share_on] {
+    bg_.run([this, bundle, list, share_on] {
         if (share_on) mount_share();
         std::string args;
         for (const auto& w : list) {
@@ -542,7 +542,7 @@ void WindowStreamer::open_dropped_files(uint64_t host_window_id, const std::vect
             args += " " + dq_home(plan->open_path);
         }
         if (!args.empty()) quick(drop_open_command(bundle, args), nullptr, 20000);
-    }).detach();
+    });
 }
 
 namespace {
@@ -704,7 +704,7 @@ void WindowStreamer::tune_simulators() {
     const int64_t now = now_ms();
     if (now - sim_tune_ms_.load() < 20000) return;
     sim_tune_ms_.store(now);
-    std::thread([this] {
+    bg_.run([this] {
         const std::string cache = guest_cache();
         if (!copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-sim-tune.sh", cache + "/wsm-sim-tune.sh")) return;
         for (int round = 0; round < 30; ++round) {
@@ -714,7 +714,7 @@ void WindowStreamer::tune_simulators() {
             guest_exec("zsh ~/" + cache + "/wsm-sim-tune.sh", &out, 120000);
             if (out.find("BOOTING") == std::string::npos) return;
         }
-    }).detach();
+    });
 }
 
 void WindowStreamer::prewarm_apps() {
@@ -734,7 +734,7 @@ void WindowStreamer::prewarm_apps() {
     // never spawn a hidden instance that can race with a user click and mask its window.
     std::string list;
     for (auto& id : ids) list += " " + id;
-    std::thread([this, list] {
+    bg_.run([this, list] {
         for (int i = 0; i < 15 && running_.load(); ++i) Sleep(1000);
         wait_for_quiet_guest("prewarm");
         if (!running_.load() || !watching_.load()) return;
@@ -742,7 +742,7 @@ void WindowStreamer::prewarm_apps() {
               "p=$(osascript -l JavaScript -e \"ObjC.import('AppKit'); $.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier('$id').path.js\" 2>/dev/null); "
               "[[ -n $p && -d \"$p/Contents/MacOS\" ]] && taskpolicy -b find \"$p/Contents/MacOS\" -maxdepth 1 -type f -size -96M -exec cat {} + >/dev/null 2>&1; "
               "done ) </dev/null &>/dev/null & )", nullptr, 15000);
-    }).detach();
+    });
 }
 
 void WindowStreamer::wait_for_quiet_guest(const char* job) {
@@ -929,7 +929,7 @@ void WindowStreamer::watch_loop() {
                         screen_w_ = w; screen_h_ = h;
                     }
                     if (!watching_.exchange(true)) {
-                        std::thread([this] {
+                        bg_.run([this] {
                             // The first SSH response can arrive before Setup Assistant closes.
                             // Avoid prewarming an app or cleaning up while its overlay is active.
                             while (running_.load() && (!setup_detection_known_.load() || setup_active_.load())) Sleep(500);
@@ -953,7 +953,7 @@ void WindowStreamer::watch_loop() {
                                 // After the first app launch has had the disk to itself, one
                                 // after another, each on a quiet guest (P5 W3, L-20): the 17 GB
                                 // leftover cleanup (from 25 s), then the system icons (from 60 s).
-                                std::thread([this, trc] {
+                                bg_.run([this, trc] {
                                     const int64_t t0 = now_ms();
                                     for (int i = 0; i < 25 && running_.load(); ++i) Sleep(1000);
                                     if (trc == 0) {
@@ -963,9 +963,9 @@ void WindowStreamer::watch_loop() {
                                     while (running_.load() && now_ms() - t0 < 60000) Sleep(1000);
                                     wait_for_quiet_guest("system icons");
                                     if (running_.load() && watching_.load()) fetch_system_icons();
-                                }).detach();
+                                });
                             }
-                        }).detach();
+                        });
                     }
                 } else if (line.rfind("C ", 0) == 0) {
                     std::string text = b64_decode(line.substr(2));
@@ -1171,7 +1171,7 @@ void WindowStreamer::apply_window_list(const std::string& list) {
                 uint32_t pid = it->first;
                 // AppleScript quit only, never a kill (TD-25, L-117); its own SSH session, so a
                 // pending consent prompt in macOS does not hold up the shared shell.
-                std::thread([this, pid, bundle = quit_bundle_[pid]] { request_quit(pid, bundle); }).detach();
+                bg_.run([this, pid, bundle = quit_bundle_[pid]] { request_quit(pid, bundle); });
                 pid_offset_.erase(pid);
                 quit_bundle_.erase(pid);
                 it = pid_empty_since_.erase(it);
@@ -1231,6 +1231,16 @@ void WindowStreamer::apply_window_list(const std::string& list) {
         } else {
             GuestWin& g = it->second;
             bool moved = g.x != s.x || g.y != s.y || g.w != s.w || g.h != s.h;
+            // L-610: once on Tahoe a Terminal window moved 308 points with no drag of the runtime's
+            // own logged. Such a change is logged with the left button macOS was last sent.
+            if (app_layer(g.layer) && !resize_window_ && !place_busy_ && wid != moving_wid_ &&
+                (std::abs(g.x - s.x) > 20 || std::abs(g.y - s.y) > 20 || std::abs(g.w - s.w) > 20 || std::abs(g.h - s.h) > 20)) {
+                const int64_t at = left_sent_ms_.load();
+                stream_log(root_) << "window " << wid << " (" << g.bundle << ") changed in macOS, not by Hermit: " << g.x << "," << g.y
+                                  << " " << g.w << "x" << g.h << " -> " << s.x << "," << s.y << " " << s.w << "x" << s.h
+                                  << "; left button last sent " << (left_down_.load() ? "down" : "up") << " "
+                                  << (at ? now_ms() - at : -1) << " ms ago\n";
+            }
             g.x = s.x; g.y = s.y; g.w = s.w; g.h = s.h; g.layer = g.toolbar_popup ? kPopupLayer : s.layer; g.z = s.z;
             if (moved) { g.last_hash = 0; g.changed_ms = now_ms(); if (wid != moving_wid_) sync_host_window(g); }
             // An app still launching reports no bundle ID with its first window (macOS has not
@@ -1296,7 +1306,7 @@ void WindowStreamer::sync_host_window(GuestWin& g) {
         std::error_code exists_ec;
         if (!bundle.empty() && bundle.find('"') == std::string::npos && std::filesystem::exists(launcher_path, exists_ec))
             relaunch = "\"" + launcher + "\" \"" + bundle + "\"";
-        std::thread([this, id, bundle, icon, relaunch, owner] {
+        bg_.run([this, id, bundle, icon, relaunch, owner] {
             const bool have_icon = std::filesystem::exists(icon);
             for (int i = 0; i < 100; ++i) {   // up to 5 s: a busy compositor makes it late
                 Sleep(50);
@@ -1304,7 +1314,7 @@ void WindowStreamer::sync_host_window(GuestWin& g) {
                                                     have_icon ? icon : "", have_icon ? relaunch : "",
                                                     owner.empty() ? bundle : owner)) break;
             }
-        }).detach();
+        });
     }
 }
 
@@ -1359,7 +1369,7 @@ void WindowStreamer::request_raise(const std::string& bundle) {
         std::lock_guard<std::mutex> lk(raise_mu_);
         if (!raise_q_.request(bundle)) return;
     }
-    std::thread([this] {
+    bg_.run([this] {
         for (;;) {
             std::optional<std::string> next;
             {
@@ -1369,7 +1379,7 @@ void WindowStreamer::request_raise(const std::string& bundle) {
             if (!next) return;
             quick(gui_open_command(*next), nullptr, 15000);
         }
-    }).detach();
+    });
 }
 
 namespace {
@@ -1889,6 +1899,11 @@ void WindowStreamer::input_loop() {
             if (!delivered) return not_taken();
             if (!key.empty() && events.find("\"down\":false") != std::string::npos) held_keys.erase(key);
             cadence.delivered(events, now_ms());
+            if (events.find("\"button\":\"left\"") != std::string::npos) {   // L-610 logging (apply_window_list)
+                const auto pressed = events.rfind("\"down\":true"), released = events.rfind("\"down\":false");
+                left_down_.store(pressed != std::string::npos && (released == std::string::npos || pressed > released));
+                left_sent_ms_.store(now_ms());
+            }
             if (events.find("\"down\"") != std::string::npos) {
                 // Capture after delivery, not before QEMU receives the click/key.
                 diag_wait_.store(true); cap_kick_.store(true); cap_cv_.notify_one();
@@ -1905,29 +1920,37 @@ void WindowStreamer::input_loop() {
     if (input_timer) CloseHandle(input_timer);
 }
 
-// A held press ("H<pid> <x> <y>\t<events>", L-608): waits up to 1 s for macOS to show the app in
-// front (the guest `open` took 0.2-0.6 s on Sonoma, 1-10 s on a busy Tahoe guest), or less when
-// the user presses again meanwhile. Returns the events to send, or "" when the point is still
-// covered and no title click raised the window (0.2.0 dropped such a press too).
+// A held press (HeldPress, L-608): waits up to 1 s for macOS to show the app in front (the guest
+// `open` took 0.2-0.6 s on Sonoma, 1-10 s on a busy Tahoe guest), or less when the user presses
+// again meanwhile. Returns the events to send, or "" when the point is still covered and no title
+// click raised the window (0.2.0 dropped such a press too).
 std::string WindowStreamer::held_press(const std::vector<std::string>& batches, size_t at,
                                       const std::function<bool(const std::string&)>& send) {
-    const std::string& item = batches[at];
-    const auto tab = item.find('\t');
-    uint32_t pid = 0, wid = 0; int x = 0, y = 0;
-    if (tab == std::string::npos || sscanf_s(item.c_str() + 1, "%u %d %d %u", &pid, &x, &y, &wid) < 3) return "";
+    const auto held = parse_held_press(batches[at]);
+    if (!held) return "";
+    const uint32_t pid = held->pid, wid = held->wid;
+    const int x = held->x, y = held->y;
+    const int64_t double_click = GetDoubleClickTime();
     const auto newer_press = [&] {
-        // Any later press ends the wait, on this app too (gate 7 L1): the user is not waiting.
-        const auto other = [](const std::string& e) { return e[0] == 'H'; };
+        // A later press ends the wait, on this app too (gate 7 L1), except a double-click's second.
+        const auto other = [&](const std::string& e) {
+            if (e.empty() || e[0] != 'H') return false;
+            const auto later = parse_held_press(e);
+            return !later || ends_hold(*held, *later, double_click);
+        };
         if (std::any_of(batches.begin() + static_cast<std::ptrdiff_t>(at) + 1, batches.end(), other)) return true;
         std::lock_guard<std::mutex> lk(in_mu_);
-        return std::any_of(in_q_.begin(), in_q_.end(), [&](const std::string& e) { return !e.empty() && other(e); });
+        return std::any_of(in_q_.begin(), in_q_.end(), other);
     };
+    // The second press of a double-click waited with the first: it follows it without a wait of its own.
+    const bool second = !ends_hold(last_held_, *held, double_click);
+    last_held_ = *held;
     const int64_t start = now_ms();
-    while (held_click(pid, focus_windows(), now_ms() - start >= 1000 || newer_press() || !running_.load()) == HeldClick::Wait)
+    while (held_click(pid, focus_windows(), second || now_ms() - start >= 1000 || newer_press() || !running_.load()) == HeldClick::Wait)
         Sleep(10);
     // Where another window (of any app, this one's included) still covers the point, the press
     // would operate that window: raise this one by its title first, or drop the press (0.2.0).
-    std::string events = item.substr(tab + 1);
+    std::string events = held->events;
     GuestWin w; bool known = false; int sw = 0, sh = 0;
     {
         std::lock_guard<std::mutex> lk(mu_);
@@ -2021,7 +2044,7 @@ bool WindowStreamer::on_mouse_button(const proto::InputMouseButtonEvent& ev) {
                                ",\"button\":\"" + b + "\"}}";
     const int x = g.x + ev.x, y = g.y + ev.y;
     if (behind) {
-        queue_events("H" + std::to_string(g.pid) + " " + std::to_string(x) + " " + std::to_string(y) + " " + std::to_string(g.wid) + "\t" +
+        queue_events("H" + std::to_string(g.pid) + " " + std::to_string(x) + " " + std::to_string(y) + " " + std::to_string(g.wid) + " " + std::to_string(now_ms()) + "\t" +
                      abs_events(x, y) + "," + button);
         return true;
     }
@@ -2529,7 +2552,7 @@ bool WindowStreamer::on_window_action(const proto::WindowActionEvent& ev) {
             [&](int px, int py) { return hit_caption(host_id, px - g.x, py - g.y) == 2; });   // HTCAPTION
         if (title) stream_log(root_) << "close " << g.wid << ": raise by its title at " << title->first << "," << title->second << "\n";
         else stream_log(root_) << "close " << g.wid << ": no visible title spot, raise the app (open -b)\n";
-        std::thread([this, bundle = g.bundle, wid = g.wid, seen = g.buttons_seen, geo, x, y, click, title] {
+        bg_.run([this, bundle = g.bundle, wid = g.wid, seen = g.buttons_seen, geo, x, y, click, title] {
             if (title) click(title->first, title->second);
             else quick(gui_open_command(bundle), nullptr, 15000);
             if (seen) { Sleep(300); click(x, y); return; }
@@ -2549,7 +2572,7 @@ bool WindowStreamer::on_window_action(const proto::WindowActionEvent& ev) {
                 break;
             }
             click(cx, cy);
-        }).detach();
+        });
     }
     return true;
 }
@@ -2593,7 +2616,7 @@ void WindowStreamer::request_place(const Place& p) {
         if (place_busy_) return;
         place_busy_ = true;
     }
-    std::thread([this] {
+    bg_.run([this] {
         for (;;) {
             // Windows sends a few sizes in a row (Snap animates): act on the last one.
             Sleep(150);
@@ -2606,7 +2629,7 @@ void WindowStreamer::request_place(const Place& p) {
             }
             drag_place(next);
         }
-    }).detach();
+    });
 }
 
 void WindowStreamer::drag_place(const Place& p) {
@@ -2648,19 +2671,34 @@ void WindowStreamer::drag_place(const Place& p) {
         out = it->second;
         return true;
     };
+    // g is still the frame from before the drag here: "changed" compares with it (drag_end).
     auto wait_for = [&](auto done) {
-        for (int i = 0; i < 30; ++i) {
+        const GuestWin before = g;
+        const int64_t t0 = now_ms();
+        int64_t still = t0;
+        const auto same = [](const GuestWin& a, const GuestWin& b) { return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h; };
+        for (;;) {
             {
                 std::lock_guard<std::mutex> lk(drag_mu_);
-                if (drag_.aborted) return true;   // the user pressed: no more drags here
+                if (drag_.aborted) return DragEnd::Reached;   // the user pressed: no more drags here
             }
             Sleep(50);
             GuestWin c;
-            if (!current(c)) return false;
+            if (!current(c)) return DragEnd::Reached;
+            if (!same(c, g)) still = now_ms();
             g = c;
-            if (done(c)) { stream_log(root_) << "place " << p.wid << ":   now " << frame(g) << " after " << (i + 1) * 50 << " ms\n"; return true; }
+            const DragEnd end = drag_end(done(c), !same(c, before), now_ms() - still, now_ms() - t0);
+            if (end == DragEnd::Wait) continue;
+            stream_log(root_) << "place " << p.wid << ":   now " << frame(g) << (end == DragEnd::Reached ? " after " : end == DragEnd::Stopped ? " (stopped short) after " : " (missed) after ")
+                              << now_ms() - t0 << " ms\n";
+            return end;
         }
-        stream_log(root_) << "place " << p.wid << ":   now " << frame(g) << " (not reached in 1.5 s)\n";
+    };
+    // L-325: a newer place for this window (fullscreen ended while it was being filled) stops this one.
+    auto superseded = [&] {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!place_req_.count(p.wid)) return false;
+        stream_log(root_) << "place " << p.wid << ": superseded\n";
         return true;
     };
     const std::string down = "E{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"left\"}}";
@@ -2678,8 +2716,8 @@ void WindowStreamer::drag_place(const Place& p) {
         }
         // The pointer rests on the edge before the press: a press sent right after a jump
         // landed where the previous drag had ended (the left edge was dragged twice, down to
-        // the app's minimum size), and macOS picks the resize cursor on hover.
-        queue_abs(sx + (sx > ex ? 1 : sx < ex ? -1 : 0), sy + (sy > ey ? 1 : sy < ey ? -1 : 0));
+        // the app's minimum size), and macOS picks the resize cursor on hover (edge_hover).
+        queue_abs(edge_hover(sx, ex, sw), edge_hover(sy, ey, sh));
         Sleep(80);
         queue_abs(sx, sy);
         Sleep(60);
@@ -2772,33 +2810,43 @@ void WindowStreamer::drag_place(const Place& p) {
             wait_for([&](const GuestWin& c) { return c.x + c.w <= sw && c.y + c.h <= sh; });
         }
     }
+    // One edge (its press coordinate: edge(g)) to target, along x or y at the fixed point across,
+    // and at most one more drag when it was left short (edge_retry).
+    auto move_edge = [&](int (*edge)(const GuestWin&), bool along_x, int across, int target) {
+        int to = target;
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            const int from = edge(g);
+            if (along_x) edge_drag(from, across, to, across);
+            else edge_drag(across, from, across, to);
+            const DragEnd end = wait_for([&](const GuestWin& c) { return std::abs(edge(c) - target) <= 2; });
+            const auto again = attempt == 0 ? edge_retry(end, edge(g), target, along_x ? sw : sh) : std::nullopt;
+            if (!again) return;
+            to = *again;
+        }
+    };
+    constexpr auto left = [](const GuestWin& c) { return c.x; };
+    constexpr auto top = [](const GuestWin& c) { return c.y; };
+    constexpr auto right = [](const GuestWin& c) { return c.x + c.w - 1; };
+    constexpr auto bottom = [](const GuestWin& c) { return c.y + c.h - 1; };
     // Edges that grow the window first, then those that shrink it: the app's minimum size is
     // never hit on the way, and the target lies on the screen.
     for (int pass = 0; pass < 2 && p.grab_x < 0; ++pass) {
         const bool grow = pass == 0;
         if (g.x != p.x && (p.x < g.x) == grow) {
-            if (auto y = free_on_edge(g.x, -1, g.y, g.y + g.h)) {
-                edge_drag(g.x, *y, p.x, *y);
-                wait_for([&](const GuestWin& c) { return std::abs(c.x - p.x) <= 2; });
-            }
+            if (superseded()) return;
+            if (auto y = free_on_edge(g.x, -1, g.y, g.y + g.h)) move_edge(left, true, *y, p.x);
         }
         if (g.y != p.y && (p.y < g.y) == grow) {
-            if (auto x = free_on_edge(-1, g.y, g.x, g.x + g.w)) {
-                edge_drag(*x, g.y, *x, p.y);
-                wait_for([&](const GuestWin& c) { return std::abs(c.y - p.y) <= 2; });
-            }
+            if (superseded()) return;
+            if (auto x = free_on_edge(-1, g.y, g.x, g.x + g.w)) move_edge(top, false, *x, p.y);
         }
         if (std::abs(g.x + g.w - tr) > 2 && (tr > g.x + g.w) == grow) {
-            if (auto y = free_on_edge(g.x + g.w - 1, -1, g.y, g.y + g.h)) {
-                edge_drag(g.x + g.w - 1, *y, tr - 1, *y);
-                wait_for([&](const GuestWin& c) { return std::abs(c.x + c.w - tr) <= 2; });
-            }
+            if (superseded()) return;
+            if (auto y = free_on_edge(g.x + g.w - 1, -1, g.y, g.y + g.h)) move_edge(right, true, *y, tr - 1);
         }
         if (std::abs(g.y + g.h - tb) > 2 && (tb > g.y + g.h) == grow) {
-            if (auto x = free_on_edge(-1, g.y + g.h - 1, g.x, g.x + g.w)) {
-                edge_drag(*x, g.y + g.h - 1, *x, tb - 1);
-                wait_for([&](const GuestWin& c) { return std::abs(c.y + c.h - tb) <= 2; });
-            }
+            if (superseded()) return;
+            if (auto x = free_on_edge(-1, g.y + g.h - 1, g.x, g.x + g.w)) move_edge(bottom, false, *x, tb - 1);
         }
     }
     last_press_ms_ = now_ms();   // fast frames while the app redraws
@@ -2826,7 +2874,7 @@ void WindowStreamer::leave_native_fullscreen() {
         if (tries >= 3 || now_ms() - last < 6000) continue;
         last = now_ms(); ++tries;
         const uint64_t id = kIdBase | wid;
-        std::thread([this, id] {
+        bg_.run([this, id] {
             // Control+Command+F: the app is frontmost in its full-screen Space.
             queue_events("E{\"type\":\"key\",\"data\":{\"down\":true,\"key\":{\"type\":\"qcode\",\"data\":\"ctrl\"}}}");
             queue_events("E{\"type\":\"key\",\"data\":{\"down\":true,\"key\":{\"type\":\"qcode\",\"data\":\"meta_l\"}}}");
@@ -2854,7 +2902,7 @@ void WindowStreamer::leave_native_fullscreen() {
                 if (g.x != last.x || g.y != last.y || g.w != last.w || g.h != last.h) { last = g; still_since = now_ms(); }
             }
             compositor_.set_fullscreen(id, true);
-        }).detach();
+        });
     }
 }
 

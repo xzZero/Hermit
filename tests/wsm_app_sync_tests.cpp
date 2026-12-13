@@ -114,6 +114,48 @@ int main() {
         SyntheticDrag fresh;
         CHECK(fresh.start() && fresh.finish() && !fresh.finish());
     }
+    {
+        // L-325 (Tahoe T2): the pointer rests 1 point beside an edge drag's press point first, on
+        // the side away from where the drag goes; at the screen's edge from the inside, so the
+        // press on a left edge at x 0 still follows a real move onto it.
+        CHECK(edge_hover(122, 0, 1920) == 123);
+        CHECK(edge_hover(963, 1079, 1080) == 962);
+        CHECK(edge_hover(0, 119, 1920) == 1);        // was -1, clamped to 0: no move before the press
+        CHECK(edge_hover(1919, 718, 1920) == 1918);  // was 1920, clamped to 1919
+        CHECK(edge_hover(50, 50, 1920) == 50);
+        // When a drag is over: reached; stopped short once the frame changed and then stayed still
+        // 400 ms (whole text rows, a minimum size, Tahoe's 3-point margin: waiting 1.5 s for each
+        // made a restore take over 8 s); missed when nothing changed in 1.5 s.
+        CHECK(drag_end(true, false, 0, 50) == DragEnd::Reached);
+        CHECK(drag_end(false, true, 350, 600) == DragEnd::Wait);
+        CHECK(drag_end(false, true, 400, 600) == DragEnd::Stopped);
+        CHECK(drag_end(false, false, 1450, 1450) == DragEnd::Wait);
+        CHECK(drag_end(false, false, 1500, 1500) == DragEnd::Missed);
+        CHECK(drag_end(false, true, 100, 1500) == DragEnd::Stopped);
+        // A second drag for an edge left short. Terminal dragged 15 points up (one text row) stayed
+        // put: again 3 points past the target. A missed long drag (left edge at x 0): the same.
+        CHECK(edge_retry(DragEnd::Missed, 1026, 1011, 1080) == std::optional<int>(1008));
+        CHECK(edge_retry(DragEnd::Stopped, 1026, 1011, 1080) == std::optional<int>(1008));
+        CHECK(edge_retry(DragEnd::Missed, 0, 119, 1920) == std::optional<int>(119));
+        CHECK(!edge_retry(DragEnd::Stopped, 1072, 1079, 1080));   // past the screen's edge: no use
+        CHECK(!edge_retry(DragEnd::Stopped, 33, 30, 1080));       // 3 points: Tahoe's margin, not a row
+        CHECK(!edge_retry(DragEnd::Stopped, 37, 30, 1080));       // 7 points below the bar (Tahoe VM run): not a row
+        CHECK(!edge_retry(DragEnd::Stopped, 400, 160, 1920));     // far short (a minimum size): no
+        CHECK(!edge_retry(DragEnd::Reached, 1011, 1011, 1080));
+    }
+    {
+        // A double-click on a covered window: the second press within the double-click time on the
+        // same window does not end the first one's hold (it made two single clicks in macOS); a
+        // later press, or one on another window, does (gate 7 L1).
+        const auto first = parse_held_press("H5 300 200 47 1000\tpress");
+        CHECK(first && first->pid == 5 && first->x == 300 && first->y == 200 && first->wid == 47 && first->ms == 1000);
+        CHECK(first && first->events == "press");
+        CHECK(first && !ends_hold(*first, {5, 47, 302, 201, 1400, ""}, 500));
+        CHECK(first && ends_hold(*first, {5, 47, 302, 201, 1600, ""}, 500));
+        CHECK(first && ends_hold(*first, {5, 48, 302, 201, 1100, ""}, 500));
+        CHECK(!parse_held_press("H5 300 200\tpress"));   // no window or time: not a held press
+        CHECK(!parse_held_press("H5 300 200 47 1000"));
+    }
     // L-608: after Command+Tab in macOS, Calculator (pid 7) owns the top app window while the
     // click is on Terminal (pid 5); a menu or popup (pid 0) above it does not count.
     CHECK(!app_in_front(5, {{0,0,10,10,1,5}, {50,50,10,10,2,7}, {0,0,5,5,3,0}}));
@@ -246,6 +288,8 @@ int main() {
     CHECK(cadence.wait_ms(key_a, 101) == 1);   // keyboard polled every 1 ms: 2 ms apart
     CHECK(cadence.wait_ms(key_a, 102) == 0);
     CHECK(cadence.wait_ms(key_a, 300) == 0); // normal typing never sleeps
+    // L-601: Menu goes as qcode compose, an E0 scancode (two HID queue entries).
+    CHECK(InputCadence::interval("{\"key\":{\"type\":\"qcode\",\"data\":\"compose\"}}") == 3);
     CHECK(cadence.wait_ms("{\"type\":\"abs\"}", 102) == 0);
     CHECK(cadence.wait_ms("{\"down\":true}", 102) == 0); // pointer independent of keyboard
     CHECK(InputCadence::interval("{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"left\"}}") == 3);

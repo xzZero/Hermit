@@ -18,7 +18,7 @@ case ${1-} in -u|-w|-m) mode=${1#-}; shift ;; -*) usage ;; esac
 [ $# -eq 1 ] || usage
 p=$1
 table=${HERMIT_SHARES:-/usr/local/hermit/shares}
-fail() { printf '%s: %s is not shared with macOS; add it in Hermit Settings > Sharing\n' "$me" "$p" >&2; exit 1; }
+fail() { printf '%s: %s is not shared with macOS; add it in Hermit Settings > Storage > Shared folders\n' "$me" "$p" >&2; exit 1; }
 # L-215: /Volumes/<name> is the share only while it is C2's link to it; a real macOS volume can
 # have the same name. The share itself is always /Users/wsm/Windows/<name>.
 mounts=/Users/wsm/Windows
@@ -54,13 +54,16 @@ join_segments() {
 }
 
 if [ "$mode" = u ]; then
-    case $p in
+    w=$p
+    # \\?\C:\a, the long-path form (L-113), is C:\a; \\?\UNC\ and \\?\C:/ are not.
+    case $w in "$bs$bs?$bs"[ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz]:"$bs"*) w=${w#????} ;; esac
+    case $w in
         [ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz]:/*) ;;
         [ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz]:"$bs"*) ;;
         *) fail ;;
     esac
-    letter=$(upper "${p%"${p#?}"}")
-    rest=$(printf %s "${p#???}" | tr "$bs$bs" /)
+    letter=$(upper "${w%"${w#?}"}")
+    rest=$(printf %s "${w#???}" | tr "$bs$bs" /)
     join_segments "$rest" "$bs"
     win=$letter:${out:-$bs}
     uwin=$(upper "$win")
