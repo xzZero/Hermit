@@ -89,7 +89,7 @@ printf 'app bytes\n' > "$base/inbox/A.zip"
 sum=$(sha256sum "$base/inbox/A.zip" | cut -d' ' -f1)
 take() {   # <case> <sha> <file>: runs take_input, prints the input path it chose
     case=$1
-    out=$(work="$base/work" HERMIT_INSTALL_SHA256="$2" WSM_SHA256=sha256sum PATH="$base/bin:$PATH" \
+    out=$(work="$base/work" HERMIT_INSTALL_SHA256="$2" HERMIT_INSTALL_SIZE="${size-10}" WSM_SHA256=sha256sum PATH="$base/bin:$PATH" \
           sh -c '. "$0"; take_input "$1" && echo "INPUT=$input"' "$base/part.sh" "$3" 2>&1)
     rc=$?
 }
@@ -107,6 +107,18 @@ check test "$rc" != 0
 check test ! -e "$base/work/L.zip"
 take missing_sum "" "$base/inbox/A.zip"
 check test "$rc" != 0
+# Review L-27.7: read as the user only, never by root's cp (it would follow a link swapped in after
+# the check), and never more than the size hermitd sent (a FIFO or device could fill the disk).
+check test "$(grep -c 'cp -c' "$base/part.sh")" = 0
+cp "$base/inbox/A.zip" "$base/sum.zip"; printf 'more' >> "$base/inbox/A.zip"   # grown after hashing
+take grown "$sum" "$base/inbox/A.zip"
+check test "$rc" != 0
+check test ! -e "$base/work/A.zip"
+cp "$base/sum.zip" "$base/inbox/A.zip"
+size= take no_size "$sum" "$base/inbox/A.zip"
+check test "$rc" != 0
+size=10 take sized "$sum" "$base/inbox/A.zip"
+check test "$rc" = 0
 
 [ "$fail" = 0 ] && echo "hermit-install-xcode-tests: ok"
 exit $fail
