@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.1 (unreleased)
+## 0.3.1
 
 User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
 
@@ -28,7 +28,7 @@ User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
   `windows_to_guest` and `hmtpath` map `\\?\C:\...`. An export stages in a folder above a deep
   target; import into a folder too deep for tar and QEMU is refused.
 
-## 0.3.0 (unreleased)
+## 0.3.0
 
 First Hermit release: a fork of WSM 0.2.6 that runs macOS in QEMU with WHPX and shows Mac apps
 in their own Windows windows. User notes: [docs/release/0.3.0-notes.md](docs/release/0.3.0-notes.md).
