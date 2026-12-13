@@ -168,14 +168,14 @@ In macOS, `hmt-sim` drives the iOS Simulator (experimental) once Xcode is instal
 
 ## File sharing
 
-- **Default share.** Hermit shares a `Hermit-share` folder at the root of a drive, usually `C:\Hermit-share`, read-write. Settings > Storage > Shared folders shows the exact path.
+- **Default share.** Hermit shares a `Hermit-share` folder read-write. If your PC has an `H:` drive, the folder is `H:\Hermit-share`. Otherwise it is at the root of the drive that holds Hermit's data folder. Settings > Storage > Shared folders shows the exact path.
 - **In macOS**, shared folders are in `~/Windows/<name>`, under `/Volumes/<name>` and in Finder under **Windows**. A shared drive is named by its letter, for example `C`.
 - **Add a share.** In Settings > Storage > Shared folders, select **Add folder…** or **Share a whole drive…**. A whole drive is shared read-only at first. Each share can be read-only, read-write or off. Hermit asks you to confirm before it makes a whole drive or a sensitive folder writable.
 - **Drag and drop.** Drag files from File Explorer onto a Mac app to open them. Files outside a shared folder are copied into macOS.
 - **Paths.** On Windows, `hmt --path` converts paths. In macOS, `hmtpath` does the same, like `wslpath`:
 
   ```
-  hmtpath -u 'C:\Hermit-share\notes.txt'
+  hmtpath -w /Volumes/Hermit-share/notes.txt
   ```
 
 - **File access for `hmt`.** macOS blocks remote logins from reading shared folders until you allow it. Run `hmt --enable-file-access`, or in macOS open System Settings > Privacy & Security > Full Disk Access, select **+**, press Cmd+Shift+G, enter `/usr/libexec/sshd-keygen-wrapper`, select **Open** and turn it on. This lets any SSH login to the Mac read all of its files. Only this PC can log in, with Hermit's key.
