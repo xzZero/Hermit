@@ -1,4 +1,6 @@
 #include "wsm/compositor.hpp"
+#include "wsm/product.hpp"
+#include "wsm/system_keys.hpp"
 #include "wsm/window_viewport.hpp"
 
 #include <windows.h>
@@ -14,6 +16,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -40,6 +43,7 @@ constexpr UINT WM_WSM_DESTROY          = WM_APP + 2;
 constexpr UINT WM_WSM_QUIT             = WM_APP + 3;
 constexpr UINT WM_WSM_RESCALE          = WM_APP + 4;   // UI scale changed: re-place every window
 constexpr UINT WM_WSM_FULLSCREEN       = WM_APP + 5;   // wParam window id, lParam 1 = on (set_fullscreen)
+constexpr UINT WM_WSM_CAPTURE_KEYS     = WM_APP + 6;   // wParam 1 = on (set_capture_system_keys)
 
 std::wstring utf8_to_wide(const std::string& s) {
     if (s.empty()) return {};
@@ -146,6 +150,52 @@ struct RootlessCompositor::Impl {
     std::atomic<float> frame_density{1.0f}; // frame pixels per runtime point
     std::unordered_map<uint64_t, std::unique_ptr<WindowEntry>> windows;
     std::unordered_map<HWND, uint64_t> hwnd_to_id;
+
+    // KB-1 captureSystemKeys. All but hook_held are used on the pump thread only (the hook
+    // procedure runs there too).
+    bool capture_keys = false;
+    HWND focus_hwnd = nullptr;   // the app window with keyboard focus, or none
+    HHOOK key_hook = nullptr;
+    SystemKeyCapture capture;
+    std::array<std::atomic<bool>, 256> hook_held{};   // presses the hook took and forwarded
+    static inline Impl* hook_owner = nullptr;          // one compositor per process
+
+    // The hook exists exactly while the setting is on and an app window has focus.
+    void update_key_hook() {
+        const bool want = capture_keys && focus_hwnd;
+        if (want && !key_hook) {
+            hook_owner = this;
+            key_hook = SetWindowsHookExW(WH_KEYBOARD_LL, key_hook_proc, GetModuleHandleW(nullptr), 0);
+        } else if (!want && key_hook) {
+            UnhookWindowsHookEx(key_hook);
+            key_hook = nullptr;
+            capture = SystemKeyCapture{};
+            for (auto& h : hook_held) h.store(false);
+        }
+    }
+
+    static LRESULT CALLBACK key_hook_proc(int code, WPARAM wParam, LPARAM lParam) {
+        Impl* self = hook_owner;
+        if (code == HC_ACTION && self && self->key_hook) {
+            const auto* k = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam);
+            if (!(k->flags & LLKHF_INJECTED)) {   // keys another program sends are left alone
+                const HWND target = self->focus_hwnd;
+                const bool up = (k->flags & LLKHF_UP) != 0, alt = (k->flags & LLKHF_ALTDOWN) != 0;
+                bool repeat = false;
+                if (self->capture.take(k->vkCode, up, alt, target && GetForegroundWindow() == target, &repeat)) {
+                    self->hook_held[k->vkCode & 0xff].store(!up);
+                    // The window gets the key as Windows would have sent it (the key path below).
+                    const LPARAM lp = 1 | (static_cast<LPARAM>(k->scanCode & 0xff) << 16) |
+                                      ((k->flags & LLKHF_EXTENDED) ? (1 << 24) : 0) | (alt ? (1 << 29) : 0) |
+                                      ((up || repeat) ? (1 << 30) : 0) | (up ? (static_cast<LPARAM>(1) << 31) : 0);
+                    PostMessageW(target, alt ? (up ? WM_SYSKEYUP : WM_SYSKEYDOWN) : (up ? WM_KEYUP : WM_KEYDOWN),
+                                 static_cast<WPARAM>(k->vkCode), lp);
+                    return 1;
+                }
+            }
+        }
+        return CallNextHookEx(nullptr, code, wParam, lParam);
+    }
 
     bool init_d3d_and_dcomp(std::string& err) {
         UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
@@ -414,6 +464,10 @@ struct RootlessCompositor::Impl {
             } else if (msg == WM_WSM_QUIT) {
                 PostQuitMessage(0);
                 return 0;
+            } else if (msg == WM_WSM_CAPTURE_KEYS) {
+                self->capture_keys = wParam != 0;
+                self->update_key_hook();
+                return 0;
             } else if (msg == WM_WSM_FULLSCREEN) {
                 bool differs = false;
                 { std::lock_guard<std::recursive_mutex> lock(self->mutex);
@@ -480,6 +534,7 @@ struct RootlessCompositor::Impl {
                         it->second->focused = focused;
                     }
                 }
+                if (focused) self->focus_hwnd = hwnd;
                 if (focused && self->callbacks.on_window_action) {
                     proto::WindowActionEvent ev{};
                     ev.window_id = wid;
@@ -492,6 +547,8 @@ struct RootlessCompositor::Impl {
                       to_own = wParam && self->hwnd_to_id.count(reinterpret_cast<HWND>(wParam)) != 0; }
                     if (!to_own) self->callbacks.on_focus_lost(wid);
                 }
+                if (!focused && self->focus_hwnd == hwnd) self->focus_hwnd = nullptr;   // the next app window's WM_SETFOCUS sets it again
+                self->update_key_hook();
                 break;
             }
             case WM_NCHITTEST:
@@ -554,8 +611,24 @@ struct RootlessCompositor::Impl {
                     bool drag = DragDetect(hwnd, pt) != FALSE;
                     ev.pressed = 0;
                     self->callbacks.on_mouse_button(ev);
-                    if (drag && (GetAsyncKeyState(VK_LBUTTON) & 0x8000))
-                        return DefWindowProcW(hwnd, msg, wParam, lParam);   // still held: move the window
+                    if (drag && (GetAsyncKeyState(VK_LBUTTON) & 0x8000)) {
+                        // Still held: Windows' move loop, which returns when the button is released.
+                        const LRESULT r = DefWindowProcW(hwnd, msg, wParam, lParam);
+                        RECT moved{};
+                        if (self->callbacks.on_window_action && GetWindowRect(hwnd, &moved)) {
+                            // L-610: the runtime moves the Mac window there too, by the same grab point.
+                            proto::WindowActionEvent end{};
+                            end.window_id = wid;
+                            end.action = static_cast<uint32_t>(proto::WindowActionKind::MoveEnd);
+                            const float k = self->drawn_scale.load();
+                            end.arg1 = std::lround(moved.left / k);
+                            end.arg2 = std::lround(moved.top / k);
+                            end.arg3 = cpt.x;
+                            end.arg4 = cpt.y;
+                            self->callbacks.on_window_action(end);
+                        }
+                        return r;
+                    }
                     return 0;
                 }
                 break;
@@ -712,6 +785,7 @@ struct RootlessCompositor::Impl {
                 return 0;
             }
             case WM_MOUSEWHEEL:
+            case WM_MOUSEHWHEEL:   // tilt wheel, sideways touchpad swipe: positive = right (P6 N1)
                 if (self->callbacks.on_scroll) {
                     proto::InputScrollEvent ev{};
                     ev.window_id = wid;
@@ -719,7 +793,8 @@ struct RootlessCompositor::Impl {
                     ScreenToClient(hwnd, &point);
                     ev.x = point.x; ev.y = point.y;
                     if (!self->map_point(wid, ev.x, ev.y)) return 0;
-                    ev.delta_y = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wParam)) / static_cast<float>(WHEEL_DELTA);
+                    const float notches = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wParam)) / static_cast<float>(WHEEL_DELTA);
+                    (msg == WM_MOUSEHWHEEL ? ev.delta_x : ev.delta_y) = notches;
                     ev.modifiers = current_modifiers();
                     self->callbacks.on_scroll(ev);
                 }
@@ -744,6 +819,24 @@ struct RootlessCompositor::Impl {
                     if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && !(lParam & (1u << 30))) self->toggle_fullscreen(wid);
                     return 0;
                 }
+                // Alt+F4 is Windows' close (A2-5, L-119): the same Close action as the taskbar's
+                // Close, not Option+F4 in macOS. Alt went down in macOS as Option: release it there
+                // first, else the Close's red-button click is an Option-click, which closes every
+                // window of the app (beta.1 T2). Both sides: lParam does not say which Alt is held.
+                if (wParam == VK_F4 && (lParam & (1u << 29))) {
+                    if (msg == WM_SYSKEYDOWN && !(lParam & (1u << 30))) {
+                        if (self->callbacks.on_key)
+                            for (const uint32_t vk : {static_cast<uint32_t>(VK_LMENU), static_cast<uint32_t>(VK_RMENU)}) {
+                                proto::InputKeyEvent up{};
+                                up.window_id = wid;
+                                up.vk_code = vk;
+                                up.mac_keycode = vk_to_mac_keycode(vk);
+                                self->callbacks.on_key(up);
+                            }
+                        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                    }
+                    return 0;
+                }
                 if (wParam == VK_ESCAPE) {
                     bool consume = false, exit = false;
                     { std::lock_guard<std::recursive_mutex> lock(self->mutex);
@@ -761,7 +854,10 @@ struct RootlessCompositor::Impl {
                 if (self->callbacks.on_key) {
                     proto::InputKeyEvent ev{};
                     ev.window_id = wid;
+                    // Left and right Ctrl and Alt apart (KB-1 per-key settings): the extended bit marks the right one.
                     ev.vk_code = static_cast<uint32_t>(wParam);
+                    if (ev.vk_code == VK_CONTROL) ev.vk_code = (lParam & (1 << 24)) ? VK_RCONTROL : VK_LCONTROL;
+                    else if (ev.vk_code == VK_MENU) ev.vk_code = (lParam & (1 << 24)) ? VK_RMENU : VK_LMENU;
                     ev.mac_keycode = vk_to_mac_keycode(ev.vk_code);
                     ev.modifiers = current_modifiers();
                     ev.pressed = (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) ? 1 : 0;
@@ -799,10 +895,10 @@ struct RootlessCompositor::Impl {
             const auto display = display_rect(*entry);
             int w = display.right > display.left ? display.right - display.left : 800;
             int h = display.bottom > display.top ? display.bottom - display.top : 600;
-            std::wstring wtitle = utf8_to_wide(title.empty() ? "macOS Application (WSM)" : title);
+            std::wstring wtitle = utf8_to_wide(title.empty() ? "macOS Application (Hermit)" : title);
 
             HWND hwnd = CreateWindowExW(
-                ex_style, L"WsmRootlessWindowClass", wtitle.c_str(), style,
+                ex_style, wsm::product::kRootlessWindowClass, wtitle.c_str(), style,
                 display.left, display.top, w, h,
                 nullptr, nullptr, GetModuleHandleW(nullptr), nullptr
             );
@@ -897,6 +993,14 @@ bool RootlessCompositor::window_screen_rect(uint64_t window_id, int& left, int& 
 }
 RootlessCompositor::~RootlessCompositor() { stop(); }
 
+void RootlessCompositor::set_capture_system_keys(bool on) {
+    if (impl_->control_hwnd) PostMessageW(impl_->control_hwnd, WM_WSM_CAPTURE_KEYS, on ? 1 : 0, 0);
+}
+
+bool RootlessCompositor::key_down(uint32_t vk) const {
+    return (GetAsyncKeyState(static_cast<int>(vk)) & 0x8000) != 0 || (vk < 256 && impl_->hook_held[vk].load());
+}
+
 bool RootlessCompositor::start(InputCallbacks callbacks, std::string& err) {
     if (impl_->running.load()) return true;
     impl_->callbacks = std::move(callbacks);
@@ -913,11 +1017,11 @@ bool RootlessCompositor::start(InputCallbacks callbacks, std::string& err) {
         wc.lpfnWndProc = Impl::WindowProc;
         wc.hInstance = GetModuleHandleW(nullptr);
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-        wc.lpszClassName = L"WsmRootlessWindowClass";
+        wc.lpszClassName = wsm::product::kRootlessWindowClass;
         RegisterClassExW(&wc);
 
         impl_->control_hwnd = CreateWindowExW(
-            0, L"WsmRootlessWindowClass", L"WsmControl", 0,
+            0, wsm::product::kRootlessWindowClass, L"WsmControl", 0,
             0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr
         );
         SetWindowLongPtrW(impl_->control_hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(impl_.get()));
@@ -931,6 +1035,10 @@ bool RootlessCompositor::start(InputCallbacks callbacks, std::string& err) {
             DispatchMessageW(&msg);
         }
 
+        // The capture hook never outlives the window thread.
+        impl_->capture_keys = false;
+        impl_->focus_hwnd = nullptr;
+        impl_->update_key_hook();
         // Cleanup remaining windows
         std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
         for (auto& [id, entry] : impl_->windows) {
@@ -971,7 +1079,9 @@ std::string RootlessCompositor::gpu_adapter_name() const {
 bool RootlessCompositor::create_or_update_window(const proto::WindowDescriptor& desc, const std::string& title) {
     if (!impl_->running.load() || !impl_->control_hwnd) return false;
     auto* payload = new CreateUpdatePayload{desc, title};
-    return PostMessageW(impl_->control_hwnd, WM_WSM_CREATE_OR_UPDATE, 0, reinterpret_cast<LPARAM>(payload)) != 0;
+    if (PostMessageW(impl_->control_hwnd, WM_WSM_CREATE_OR_UPDATE, 0, reinterpret_cast<LPARAM>(payload))) return true;
+    delete payload;   // never delivered: the window thread would have freed it (TD-44)
+    return false;
 }
 
 bool RootlessCompositor::destroy_window(uint64_t window_id) {
@@ -1040,7 +1150,7 @@ RootlessCompositor::PerfMetrics RootlessCompositor::benchmark_present(uint32_t w
     desc.pid = GetCurrentProcessId();
     desc.bounds = {40, 40, static_cast<int32_t>(width), static_cast<int32_t>(height)};
     desc.visible = 1;
-    create_or_update_window(desc, "WSM DirectComposition Benchmark");
+    create_or_update_window(desc, "Hermit DirectComposition Benchmark");
     Sleep(150);
 
     std::vector<uint8_t> pixels(static_cast<size_t>(width) * height * 4u, 0xCC);
@@ -1091,7 +1201,9 @@ bool RootlessCompositor::set_window_identity(uint64_t window_id, const std::stri
     }
     if (!hwnd) return false;
     if (!app_user_model_id.empty()) {
-        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        // Once per thread (TD-44): every call added a COM reference that was never released.
+        thread_local const bool com_ready = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
+        (void)com_ready;
         IPropertyStore* props = nullptr;
         if (SUCCEEDED(SHGetPropertyStoreForWindow(hwnd, IID_PPV_ARGS(&props)))) {
             PROPVARIANT pv;

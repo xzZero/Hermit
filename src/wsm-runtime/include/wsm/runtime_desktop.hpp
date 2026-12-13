@@ -37,9 +37,12 @@ inline const char* desktop_probe_command() {
            "pgrep -x Dock >/dev/null || launchctl kickstart gui/$(id -u)/com.apple.Dock.agent 2>/dev/null; "
            "pgrep -x Finder >/dev/null || launchctl kickstart gui/$(id -u)/com.apple.Finder 2>/dev/null; "
            "if pgrep -x Dock >/dev/null && pgrep -x Finder >/dev/null; then echo READY; else echo BOOTING; fi; "
-           // The login window with no session (automatic login only happens at boot: after a
-           // logout the runtime sat at "Your password is required to log in" for good).
-           "elif [ \"$(stat -f %Su /dev/console)\" = root ] && L=$(pgrep -x loginwindow | tail -n 1) && [ -n \"$L\" ]; then "
+           // The login window after a logout (automatic login only happens at boot: after a
+           // logout the runtime sat at "Your password is required to log in" for good). Only
+           // when wsm had a console session since this boot (last(1) lists newest first): before
+           // the first automatic login, a slow boot sat there over 120 s and was restarted.
+           "elif [ \"$(stat -f %Su /dev/console)\" = root ] && L=$(pgrep -x loginwindow | tail -n 1) && [ -n \"$L\" ] && "
+           "last 2>/dev/null | sed '/^reboot /q' | grep -q '^wsm  *console'; then "
            "printf 'LOGIN '; ps -p \"$L\" -o etime=; "
            "else echo BOOTING; fi";
 }

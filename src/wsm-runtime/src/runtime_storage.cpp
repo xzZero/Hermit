@@ -9,8 +9,7 @@
 
 namespace wsm::runtime {
 namespace fs = std::filesystem;
-namespace {
-bool junction(const fs::path& link, const fs::path& target) {
+bool make_junction(const fs::path& link, const fs::path& target) {
     const std::wstring substitute = L"\\??\\" + fs::absolute(target).wstring();
     const std::wstring print = fs::absolute(target).wstring();
     const size_t substitute_bytes = substitute.size() * sizeof(wchar_t);
@@ -35,6 +34,7 @@ bool junction(const fs::path& link, const fs::path& target) {
     CloseHandle(h);
     return ok;
 }
+namespace {
 bool empty_plain_directory(const fs::path& path) {
     const auto attrs = GetFileAttributesW(path.c_str());
     return attrs == INVALID_FILE_ATTRIBUTES ||
@@ -53,7 +53,14 @@ fs::path runtime_storage_path(const fs::path& root) {
     return value.empty() ? root / "runtime/reims-ctl" : fs::u8path(value);
 }
 
-bool select_runtime_storage(const fs::path& root, const fs::path& destination, std::string& error) {
+fs::path existing_ancestor(fs::path p) {
+    std::error_code ec;
+    while (!p.empty() && !fs::exists(p, ec) && p != p.root_path()) p = p.parent_path();
+    return p;
+}
+
+bool select_runtime_storage(const fs::path& root, const fs::path& destination, std::string& error,
+                            std::uintmax_t min_free_bytes) {
     std::vector<fs::path> created_links;
     try {
         auto target = fs::absolute(destination).lexically_normal();
@@ -64,7 +71,7 @@ bool select_runtime_storage(const fs::path& root, const fs::path& destination, s
         for (const auto& source : sources) {
             const auto source_name = folded(source), target_name = folded(target);
             if (target_name == source_name || target_name.rfind(source_name + L"\\", 0) == 0) {
-                error = "Choose a folder outside WSM's current runtime and temporary folders."; return false;
+                error = "Choose a folder outside Hermit's current runtime and temporary folders."; return false;
             }
             if (!empty_plain_directory(source)) {
                 error = "Choose the storage location before downloading or creating a runtime. Existing runtime files have been kept."; return false;
@@ -73,12 +80,12 @@ bool select_runtime_storage(const fs::path& root, const fs::path& destination, s
         fs::create_directories(target);
         if (!fs::is_empty(target)) { error = "Choose an empty folder for the new runtime."; return false; }
         const auto space = fs::space(target);
-        if (space.available < 59700000000ull) { error = "The selected drive needs about 59.7 GB of free space."; return false; }
+        if (space.available < min_free_bytes) { error = "The selected drive needs about 59.7 GB of free space."; return false; }
         const char* names[] = {"vms", "installers", "tmp"};
         for (size_t i = 0; i < 3; ++i) {
             fs::create_directories(target / names[i]);
             fs::create_directories(sources[i]);
-            if (!junction(sources[i], target / names[i])) throw std::runtime_error("junction");
+            if (!make_junction(sources[i], target / names[i])) throw std::runtime_error("junction");
             created_links.push_back(sources[i]);
         }
         fs::create_directories(root / "runtime/config");
@@ -91,7 +98,7 @@ bool select_runtime_storage(const fs::path& root, const fs::path& destination, s
     } catch (...) {
         // Remove only the junction itself; never traverse or remove its destination.
         for (const auto& link : created_links) RemoveDirectoryW(link.c_str());
-        error = "WSM could not use this folder. Choose a writable local folder on another drive. Existing runtime files have been kept.";
+        error = "Hermit could not use this folder. Choose a writable local folder on another drive. Existing runtime files have been kept.";
         return false;
     }
 }

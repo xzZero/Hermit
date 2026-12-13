@@ -19,4 +19,18 @@ inline bool legacy_install_needs_resume(const std::string& log) {
     }
     return pending;
 }
+// Builds before the wsm-installed marker: the last install phase in the log is first boot,
+// so macOS was fully installed and only its account setup is left. A new install always
+// logs a disk or copy phase after it.
+inline bool legacy_install_complete(const std::string& log) {
+    bool done = false;
+    std::istringstream input(log); std::string line;
+    while (std::getline(input, line)) {
+        if (line.find("[first_boot]") != std::string::npos) done = true;
+        else if (line.find("[downloading]") != std::string::npos || line.find("[creating]") != std::string::npos ||
+                 line.find("[disk]") != std::string::npos || line.find("[copying]") != std::string::npos ||
+                 line.find("[installing]") != std::string::npos) done = false;
+    }
+    return done;
+}
 }

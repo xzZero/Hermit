@@ -47,7 +47,6 @@ enum class MsgType : uint16_t {
     InputMouseMove   = 0x0121,
     InputMouseButton = 0x0122,
     InputScroll      = 0x0123,
-    InputText        = 0x0124,
     WindowAction     = 0x0125, // move, resize, focus, minimize, maximize, close
 
     // Clipboard channel
@@ -155,6 +154,7 @@ enum class WindowActionKind : uint32_t {
     Maximize = 5,
     Restore  = 6,
     Close    = 7,
+    MoveEnd  = 8,   // a title-bar move on Windows ended: arg1,arg2 origin, arg3,arg4 the grab point in the window (L-610)
 };
 
 struct WindowActionEvent {

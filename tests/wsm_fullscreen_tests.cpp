@@ -32,7 +32,7 @@ int main(int argc, char** argv) {
     descriptor.style_flags = 1u << 3; descriptor.bounds = {80, 70, 800, 600};
     CHECK(compositor.create_or_update_window(descriptor, title));
     HWND hwnd = nullptr;
-    for (int i = 0; i < 100 && !hwnd; ++i) { Sleep(10); hwnd = FindWindowA("WsmRootlessWindowClass", title.c_str()); }
+    for (int i = 0; i < 100 && !hwnd; ++i) { Sleep(10); hwnd = FindWindowA("HermitRootlessWindowClass", title.c_str()); }
     CHECK(hwnd != nullptr);
     std::vector<uint32_t> pixels(800 * 600, 0xffb45a1e);
     CHECK(compositor.present_bgra_frame(77, 800, 600, 800 * 4, reinterpret_cast<uint8_t*>(pixels.data())));
@@ -58,7 +58,7 @@ int main(int argc, char** argv) {
     // Guest menus follow the fullscreen transform and still map clicks to guest points.
     auto menu = descriptor; menu.window_id = 78; menu.style_flags |= 1u << 6; menu.bounds = {350, 280, 180, 120};
     CHECK(compositor.create_or_update_window(menu, title + " menu")); Sleep(100);
-    HWND menu_hwnd = FindWindowA("WsmRootlessWindowClass", (title + " menu").c_str()); CHECK(menu_hwnd != nullptr);
+    HWND menu_hwnd = FindWindowA("HermitRootlessWindowClass", (title + " menu").c_str()); CHECK(menu_hwnd != nullptr);
     RECT menu_rect{}; GetWindowRect(menu_hwnd, &menu_rect);
     const float scale = actual_view.width / 800;
     CHECK(std::abs(menu_rect.left - (full.left + actual_view.x + 100 * scale)) <= 1);
@@ -82,5 +82,34 @@ int main(int argc, char** argv) {
     SendMessageW(hwnd, WM_NCRBUTTONUP, HTCAPTION, MAKELPARAM(original.left + 200, original.top + 15));
     CHECK(last_button == 1 && mouse_presses == presses_before + 3);
     compositor.stop();
-    std::cout << "PASS: F11/green button fullscreen, Escape restore, input scaling, menus and geometry stability\n";
+
+    // Alt+F4 closes the window as the taskbar's Close does (A2-5, L-119): one Close action, and
+    // F4 is not typed into macOS.
+    // beta.1 T2: macOS gets Alt's release before the Close. Alt went down in macOS as Option, and
+    // the Close's red-button click with Option held closed every window of the app.
+    std::atomic<int> closes{0}, f4_keys{0}, alt_ups_before_close{0};
+    InputCallbacks close_callbacks;
+    close_callbacks.on_window_action = [&](const wsm::proto::WindowActionEvent& event) {
+        if (event.window_id == 77 && event.action == static_cast<uint32_t>(wsm::proto::WindowActionKind::Close)) ++closes;
+    };
+    close_callbacks.on_key = [&](const wsm::proto::InputKeyEvent& event) {
+        if (event.vk_code == VK_F4) ++f4_keys;
+        if (event.vk_code == VK_LMENU && !event.pressed && !closes) ++alt_ups_before_close;
+    };
+    RootlessCompositor closer;
+    CHECK(closer.start(close_callbacks, error));
+    CHECK(closer.create_or_update_window(descriptor, title));
+    hwnd = nullptr;
+    for (int i = 0; i < 100 && !hwnd; ++i) { Sleep(10); hwnd = FindWindowA("HermitRootlessWindowClass", title.c_str()); }
+    CHECK(hwnd != nullptr);
+    SendMessageW(hwnd, WM_SYSKEYDOWN, VK_MENU, 1 | (1 << 29));   // Left Alt down: macOS gets Option
+    SendMessageW(hwnd, WM_SYSKEYDOWN, VK_F4, 1 | (1 << 29));
+    SendMessageW(hwnd, WM_SYSKEYUP, VK_F4, static_cast<LPARAM>(1 | (1u << 29) | (1u << 30) | (1u << 31)));
+    for (int i = 0; i < 100 && !closes; ++i) Sleep(10);
+    CHECK(closes == 1 && f4_keys == 0);
+    CHECK(alt_ups_before_close >= 1);
+    SendMessageW(hwnd, WM_KEYDOWN, VK_F4, 1);   // F4 without Alt still goes to macOS
+    CHECK(f4_keys == 1 && closes == 1);
+    closer.stop();
+    std::cout << "PASS: F11/green button fullscreen, Escape restore, input scaling, menus, geometry stability and Alt+F4 close\n";
 }

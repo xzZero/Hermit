@@ -8,22 +8,57 @@ const steps = ["welcome", "runtime", "review", "install"];
 const S = { step: "welcome", runtime: "full", accepted: false, env: null, timer: null, shown: 0 };
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-async function api(path, opts) { const r = await fetch(API + path, opts); try { return await r.json(); } catch { return {}; } }
+// The Manager's theme (UI-2, UI-B): light or dark, the style and the accent, as app.js applyTheme sets them.
+(async () => {
+  let t; try { t = await (await fetch(API + "/api/settings/theme")).json(); } catch { return; }
+  const root = document.documentElement;
+  const dark = t.theme === "dark" || (t.theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+  root.dataset.theme = dark ? "dark" : "light";
+  root.dataset.style = t.style === "orchard" ? "orchard" : "fluent";   // UI-B
+  const accent = t.accent === "system" ? t.accent_system : t.accent;
+  if (!/^#[0-9a-f]{6}$/i.test(accent || "")) return;
+  const lum = [1, 3, 5].map((i) => parseInt(accent.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+    .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+  root.style.setProperty("--accent", accent);
+  root.style.setProperty("--on-accent", 1.05 / (lum + 0.05) >= 4.5 ? "#ffffff" : "#000000");   // as app.js onAccent
+})();
+
+// POST bodies are JSON objects (opts.json, {} when omitted); the WebView host adds the API token.
+async function api(path, opts = {}) {
+  const init = { method: opts.method || "GET" };
+  if (init.method === "POST") { init.headers = { "Content-Type": "application/json" }; init.body = JSON.stringify(opts.json || {}); }
+  const r = await fetch(API + path, init);
+  try { return await r.json(); } catch { return {}; }
+}
+
+// Long operations answer 202 {"job":id} at once; this polls /api/jobs until the job ends and
+// returns its result, or {ok:false,error} when it failed. A reply that is not a job is returned as is.
+async function apiJob(path, json) {
+  const r = await api(path, { method: "POST", json });
+  if (!r || !r.job) return r;
+  for (;;) {
+    await new Promise((done) => setTimeout(done, 300));
+    const s = await api("/api/jobs?id=" + r.job);
+    if (s.state === "done") return s.result || {};
+    if (s.state === "failed" || s.ok === false) return { ok: false, error: s.error || "The operation failed." };
+  }
+}
 const gb = (b) => (b / 1e9).toFixed(1).replace(/\.0$/, "") + " GB";
 const CHECK = `<svg viewBox="0 0 12 12"><path d="M2.5 6.5l2.2 2.2 4.8-5"/></svg>`;
 
 // Fills the line down the step list up to the current step.
 function syncRail(step) {
   const list = document.getElementById("steps");
-  const cur = steps.indexOf(step);
+  const finished = step === "done" || step === "access";   // access: the one step after setup
+  const cur = finished ? steps.length : steps.indexOf(step);
   list.querySelectorAll("li").forEach((li) => {
     const i = steps.indexOf(li.dataset.step);
-    li.classList.toggle("done", i < cur || step === "done");
+    li.classList.toggle("done", i < cur || finished);
     if (i === cur) li.setAttribute("aria-current", "step"); else li.removeAttribute("aria-current");
   });
   const items = list.querySelectorAll("li");
   const target = items[Math.min(Math.max(cur, 0), items.length - 1)];
-  const fill = step === "done" ? list.offsetHeight - 44 : target.offsetTop + target.offsetHeight / 2 - 22;
+  const fill = finished ? list.offsetHeight - 44 : target.offsetTop + target.offsetHeight / 2 - 22;
   list.style.setProperty("--fill", `${Math.max(0, fill)}px`);
 }
 
@@ -63,10 +98,10 @@ const VIEWS = {
         <span class="glow"></span>
         <span class="orbit"><i></i></span>
         <span class="orbit two"><i></i></span>
-        <img src="/ui/wsm.png" alt="" />
+        <img src="/ui/hermit.png" alt="" />
       </div>
       <h2>Mac apps, at home on Windows</h2>
-      <p class="lede">WSM quietly adds a macOS runtime to this PC. Install a Mac app once and it opens like any Windows app.</p>
+      <p class="lede">Hermit quietly adds a macOS runtime to this PC. Install a Mac app once and it opens like any Windows app.</p>
       <div class="features">
         <div class="feature"><div class="fi">${ICON.window}</div><b>Its own window</b><span>Each app on your desktop, never a Mac screen.</span></div>
         <div class="feature"><div class="fi">${ICON.start}</div><b>Start and taskbar</b><span>Desktop icons, Start entries, pin to the taskbar.</span></div>
@@ -95,6 +130,7 @@ const VIEWS = {
     const reuse = e.reuse_installer;
     const lowSpace = typeof e.free_bytes === "number" && e.free_bytes < (e.disk_needed_bytes || 40e9);
     const whpxUnavailable = e.whpx_ready === false;
+    const pathTooLong = e.socket_path_ok === false;
     const DRIVE_KIND = { nvme: "NVMe SSD (fast)", ssd: "SSD (fast)", hdd: "Hard disk (slow)", usb: "USB drive (slow)" };
     pane.innerHTML = `
       <h2>Ready when you are</h2>
@@ -114,7 +150,7 @@ const VIEWS = {
       <p class="lede">Takes about ${e.minutes || 45} minutes. Keep using your PC meanwhile; keep it plugged in and awake.</p>
       <p class="fine">By selecting Install you agree to Apple's
         <a href="https://www.apple.com/legal/sla/" target="_blank" rel="noopener">macOS Software License Agreement</a>.
-        WSM downloads macOS directly from Apple and never redistributes it.</p>`;
+        Hermit downloads macOS directly from Apple and never redistributes it.</p>`;
     document.getElementById("storage-path").textContent = `Runtime storage: ${e.storage_path || e.drive || "Default location"}`;
     if (e.drive_kind === "hdd" || e.drive_kind === "usb") {
       // macOS installs and runs from many small reads and writes: on a hard disk or USB drive
@@ -127,12 +163,14 @@ const VIEWS = {
       document.getElementById("drive-speed").appendChild(box);
     }
     document.getElementById("choose-storage").onclick = async (event) => {
-      event.currentTarget.disabled = true;
-      const result = await api("/api/setup/storage", { method: "POST" });
-      if (result.ok) { S.env = null; await go("review"); }
+      const button = event.currentTarget;   // null once the handler awaits
+      button.disabled = true;
+      let result;
+      try { result = await apiJob("/api/setup/storage"); } catch { result = { ok: false, error: "Hermit couldn't open the folder picker. Try again." }; }
+      if (result && result.ok) { S.env = null; await go("review"); }
       else {
-        event.currentTarget.disabled = false;
-        if (result.error) {
+        button.disabled = false;
+        if (result && result.error) {
           let error = document.getElementById("storage-error");
           if (!error) { error = document.createElement("p"); error.id = "storage-error"; error.className = "err"; pane.appendChild(error); }
           error.textContent = result.error;
@@ -141,7 +179,7 @@ const VIEWS = {
     };
     if (e.emulated) {
       const note = document.createElement("div"); note.className = "warn";
-      note.textContent = "This PC has an ARM processor. Windows can't run Intel macOS directly on it, so WSM emulates the processor: setup takes several hours and apps run several times slower than on an Intel or AMD PC.";
+      note.textContent = "This PC has an ARM processor. Windows can't run Intel macOS directly on it, so Hermit emulates the processor: setup takes several hours and apps run several times slower than on an Intel or AMD PC.";
       pane.appendChild(note);
     }
     if (whpxUnavailable) {
@@ -154,7 +192,12 @@ const VIEWS = {
       warning.textContent = `There isn't enough free space on ${e.drive || "this drive"}: setup needs about ${gb(e.disk_needed_bytes || 40e9)} and ${gb(e.free_bytes || 0)} is free. Free some space or choose another storage location.`;
       pane.appendChild(warning);
     }
-    foot(["Install", () => { S.accepted = true; startInstall(); }, true, lowSpace || whpxUnavailable],
+    if (pathTooLong) {
+      const warning = document.createElement("div"); warning.className = "err";
+      warning.textContent = e.socket_problem || "The Hermit data folder path is too long for the runtime's control socket. Choose a shorter folder with \"Choose storage location…\".";
+      pane.appendChild(warning);
+    }
+    foot(["Install", (event) => { S.accepted = true; startInstall(event.currentTarget); }, true, lowSpace || whpxUnavailable || pathTooLong],
          ...(whpxUnavailable ? [["Check again", async () => { S.env = null; await go("review"); }]] : []),
          ["Back", () => go("runtime")]);
   },
@@ -175,11 +218,24 @@ const VIEWS = {
       <div class="detail" id="detail"></div>
       <div id="err"></div>`;
     S.shown = 0;
+    addCancel();
     poll();
   },
 
+  // C0 (L-314): file access for the hmt command line, asked once after setup. Hermit only opens
+  // the pane in macOS; the user turns the switch on there, or skips this.
+  async access() {
+    pane.innerHTML = `
+      <h2>Allow file access for Hermit's command line</h2>
+      <p class="lede">The hmt command runs Mac tools on files in your shared folders. macOS lets it read them only after you give remote logins Full Disk Access, in System Settings &gt; Privacy &amp; Security &gt; Full Disk Access.</p>
+      <p class="lede">This lets any SSH login to the Mac read all of its files. Only this PC can log in, with Hermit's key. You can change it later in Settings.</p>
+      <p class="lede" id="access-state" role="status" aria-live="polite"></p>`;
+    foot(["Skip", () => go("done")], ["Check", () => checkAccess(true)], ["Open Mac settings", openAccess, true]);
+    await checkAccess(false);
+  },
+
   done() {
-    const colors = ["#3156ff", "#19b5f2", "#925cff", "#12a46b", "#f3b44f"];
+    const colors = ["var(--accent)", "var(--ok)", "var(--warn)", "var(--link)", "var(--ink-3)"];
     const bits = Array.from({ length: 14 }, (_, i) =>
       `<i style="--a:${(i * 360) / 14}deg;--c:${colors[i % colors.length]};animation-delay:${300 + (i % 3) * 40}ms"></i>`).join("");
     pane.innerHTML = `
@@ -189,10 +245,29 @@ const VIEWS = {
         <span class="burst">${bits}</span>
       </div>
       <h2>You're all set</h2>
-      <p class="lede">The macOS runtime is ready. Open any .dmg, .pkg or .zip, or drop it on WSM, and it installs with an icon on your Desktop.</p>`;
-    foot(["Open WSM", () => (location.href = "/"), true]);
+      <p class="lede">The macOS runtime is ready. Open any .dmg, .pkg or .zip, or drop it on Hermit, and it installs with an icon on your Desktop.</p>`;
+    foot(["Open Hermit", () => (location.href = "/"), true]);
   },
 };
+
+async function openAccess(ev) {
+  const b = ev && ev.currentTarget; if (b) b.disabled = true;
+  let r; try { r = await api("/api/settings/file-access/open", { method: "POST" }); } catch { r = null; }
+  if (b) b.disabled = false;
+  document.getElementById("access-state").textContent = r && r.ok
+    ? r.steps + " Then select Check."
+    : (r && r.error) || "Couldn't open System Settings in macOS. Try again.";
+}
+
+// On already (a repair keeps the macOS setting): straight on to the end. report: say why not.
+async function checkAccess(report) {
+  let r; try { r = await api("/api/settings/file-access"); } catch { r = null; }
+  const state = (r && r.state) || "unknown";
+  if (state === "on") { go("done"); return; }
+  if (report) document.getElementById("access-state").textContent = state === "off"
+    ? "File access is still off."
+    : "Hermit can't check this right now. Wait for macOS to finish starting, then select Check.";
+}
 
 // The checklist the ring walks through; "at" is the overall percent where each phase starts.
 const PHASES = [
@@ -203,14 +278,20 @@ const PHASES = [
   { name: "Finishing touches", at: 92 },
 ];
 
-async function startInstall() {
-  const r = await api("/api/setup/begin", { method: "POST", body: JSON.stringify({ runtime: S.runtime, license_accepted: S.accepted }) });
-  if (r.ok === false && r.error) {
-    const box = document.createElement("div"); box.className = "err"; box.textContent = r.error;
-    pane.appendChild(box);
-    return;
-  }
-  go("install");
+const START_FAILED = "Hermit couldn't start setup. Try again, or save a diagnostic report in Settings.";
+
+// Goes to the install view only when setup really started (TD-51): a refusal, a reply that is
+// not JSON or a failed request shows an error, and Install can be pressed again.
+async function startInstall(button) {
+  button.disabled = true;
+  let r;
+  try { r = await api("/api/setup/begin", { method: "POST", json: { runtime: S.runtime, license_accepted: S.accepted } }); } catch { r = null; }
+  if (r && r.ok === true) { go("install"); return; }
+  button.disabled = false;
+  pane.querySelector(".install-error")?.remove();
+  const box = document.createElement("div"); box.className = "err install-error"; box.setAttribute("role", "alert");
+  box.textContent = (r && typeof r.error === "string" && r.error) || START_FAILED;
+  pane.appendChild(box);
 }
 
 // Counts the number up smoothly instead of jumping.
@@ -227,6 +308,51 @@ function animatePercent(to) {
   };
   requestAnimationFrame(step);
   S.shown = to;
+}
+
+// Cancel stops setup at its next step; the download and disk are kept. Polling shows the result.
+function addCancel() {
+  const f = foot(["Cancel", async () => {
+    f.querySelector("button").disabled = true;
+    await api("/api/setup/cancel", { method: "POST" });
+    poll();
+  }]);
+  S.cancelFoot = f;
+}
+
+// A failed setup (P6 U4): its error, then Try again, Save diagnostic report and Cancel. Try again
+// goes back to progress only when hermitd accepted it; a refusal shows its error here instead.
+function showFailed(text) {
+  const err = document.getElementById("err");
+  err.innerHTML = "";
+  const box = document.createElement("div"); box.className = "err"; box.setAttribute("role", "alert"); box.textContent = text;
+  const report = document.createElement("div"); report.className = "detail"; report.setAttribute("role", "status");
+  err.append(box, report);
+  const f = foot(
+    ["Try again", async () => {
+      f.querySelectorAll("button").forEach((b) => (b.disabled = true));
+      let r;
+      try { r = await api("/api/setup/begin", { method: "POST", json: { runtime: S.runtime, license_accepted: true, retry: true } }); } catch { r = null; }
+      f.remove();
+      if (r && r.ok === true) { err.innerHTML = ""; addCancel(); poll(); return; }
+      showFailed((r && typeof r.error === "string" && r.error) || START_FAILED);
+    }, true],
+    ["Save diagnostic report", () => saveReport(report)],
+    ["Cancel", () => (location.href = "/")]);
+}
+
+// Saves the diagnostic report, then offers to show it in File Explorer. hermitd shows the file it
+// saved last; no path goes back to it.
+async function saveReport(target) {
+  let r; try { r = await apiJob("/api/diagnostics/export"); } catch { r = null; }
+  if (!r || !r.ok) { target.textContent = (r && r.error) || "Couldn't save the report."; return; }
+  target.textContent = "Saved to " + r.path + " ";
+  const show = document.createElement("button"); show.type = "button"; show.className = "btn quiet"; show.textContent = "Show in folder";
+  show.onclick = async () => {
+    let s; try { s = await api("/api/diagnostics/show", { method: "POST" }); } catch { s = null; }
+    if (!s || !s.ok) target.replaceChildren("Saved to " + r.path + ". " + ((s && s.error) || "Couldn't open File Explorer."), " ", show);
+  };
+  target.append(show);
 }
 
 async function poll() {
@@ -250,16 +376,9 @@ async function poll() {
     li.classList.toggle("done", phasePct >= next || s.state === "ready");
     li.classList.toggle("now", phasePct >= at && phasePct < next && s.state !== "ready");
   });
-  const err = document.getElementById("err");
-  if (s.state === "failed") {
-    err.innerHTML = "";
-    const box = document.createElement("div"); box.className = "err"; box.textContent = s.error || "Setup stopped.";
-    err.appendChild(box);
-    const f = foot(["Try again", async () => { f.remove(); err.innerHTML = ""; await api("/api/setup/begin", { method: "POST", body: JSON.stringify({ runtime: S.runtime, license_accepted: true, retry: true }) }); poll(); }, true],
-                   ["Save diagnostic report", async () => { const r = await api("/api/diagnostics/export", { method: "POST" }); box.textContent = r.ok ? "Report saved to " + r.path : "Couldn't save the report."; }]);
-    return;
-  }
-  if (s.state === "ready") { setTimeout(() => go("done"), 700); return; }
+  if (s.state === "failed" || s.state === "ready") { S.cancelFoot?.remove(); S.cancelFoot = null; }
+  if (s.state === "failed") { showFailed(s.error || "Setup stopped."); return; }
+  if (s.state === "ready") { setTimeout(() => go("access"), 700); return; }
   S.timer = setTimeout(poll, 2000);
 }
 

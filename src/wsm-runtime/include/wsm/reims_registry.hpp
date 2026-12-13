@@ -1,5 +1,6 @@
 #pragma once
 #include <filesystem>
+#include "wsm/product.hpp"
 #include <system_error>
 
 namespace wsm::runtime {
@@ -10,6 +11,6 @@ inline bool should_isolate_reims_registry(const std::filesystem::path& root) {
     const auto registry = root / "runtime" / "config" / "reims-ctl";
     if (std::filesystem::is_directory(registry, ec)) return true;
     ec.clear();
-    return !std::filesystem::exists(root / "runtime" / "reims-ctl" / "vms" / "wsm-default" / "vm.toml", ec) && !ec;
+    return !std::filesystem::exists(root / "runtime" / "reims-ctl" / "vms" / wsm::product::kVmName / "vm.toml", ec) && !ec;
 }
 }

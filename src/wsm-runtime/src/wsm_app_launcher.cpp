@@ -1,23 +1,29 @@
-// wsmlaunch.exe — the target of every Mac app's Start menu and Desktop shortcut.
+// hermitlaunch.exe — the target of every Mac app's Start menu and Desktop shortcut.
 //
 // A GUI-subsystem executable, so clicking a shortcut never flashes a console. It makes sure the
 // WSM service is running, asks it to open the app (the service wakes the macOS runtime when it
 // is asleep), and returns. If something goes wrong it says so in a normal Windows dialog.
 //
-//   wsmlaunch.exe <bundle-id>          open an installed Mac app
-//   wsmlaunch.exe --install <file>     install a .dmg/.pkg/.zip/.app (Explorer double-click)
-//   wsmlaunch.exe --background         start WSM's service at sign-in (warms the runtime)
+//   hermitlaunch.exe <bundle-id>          open an installed Mac app
+//   hermitlaunch.exe --install <file>     install a .dmg/.pkg/.zip/.app (Explorer double-click)
+//   hermitlaunch.exe --background         start Hermit's service at sign-in (warms the runtime)
 #include <winsock2.h>
+#include "wsm/api_client.hpp"
+#include "wsm/api_listener.hpp"
+#include "wsm/api_token.hpp"
+#include "wsm/paths.hpp"
+#include "wsm/product.hpp"
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <shellapi.h>
 #include <commctrl.h>
 
+#include <nlohmann/json.hpp>
+
 #include <filesystem>
 #include <string>
 
 #pragma comment(lib, "ws2_32.lib")
-#pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
 namespace {
 
@@ -30,7 +36,7 @@ std::wstring exe_dir() {
 SOCKET connect_wsmd() {
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET) return s;
-    sockaddr_in a{}; a.sin_family = AF_INET; a.sin_port = htons(17421);
+    sockaddr_in a{}; a.sin_family = AF_INET; a.sin_port = htons(wsm::product::kApiPort);
     inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
     if (connect(s, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0) { closesocket(s); return INVALID_SOCKET; }
     return s;
@@ -39,7 +45,7 @@ SOCKET connect_wsmd() {
 bool ensure_service() {
     SOCKET s = connect_wsmd();
     if (s != INVALID_SOCKET) { closesocket(s); return true; }
-    std::wstring path = exe_dir() + L"\\wsmd.exe";
+    std::wstring path = exe_dir() + L"\\" + std::wstring(wsm::product::kDaemonExe);
     STARTUPINFOW si{}; si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
     if (!CreateProcessW(path.c_str(), nullptr, nullptr, nullptr, FALSE, CREATE_NO_WINDOW | DETACHED_PROCESS,
@@ -53,31 +59,33 @@ bool ensure_service() {
     return false;
 }
 
-std::string post(const std::string& path, const std::string& body) {
-    SOCKET s = connect_wsmd();
-    if (s == INVALID_SOCKET) return {};
-    DWORD to = 60000;
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&to), sizeof(to));
-    std::string req = "POST " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: text/plain\r\nContent-Length: " +
-                      std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
-    send(s, req.data(), static_cast<int>(req.size()), 0);
-    std::string resp; char buf[4096]; int n;
-    while ((n = recv(s, buf, sizeof(buf), 0)) > 0) resp.append(buf, n);
-    closesocket(s);
-    auto p = resp.find("\r\n\r\n");
-    return p == std::string::npos ? resp : resp.substr(p + 4);
+// The API token hermitd wrote on its first start; waits for it at most 5 s. "" if missing, or
+// if the API port's listener is not this install's hermitd run by this user (never send it there).
+std::string api_token() {
+    const std::string root = wsm::core::resolve_wsm_root();
+    for (int i = 0; i < 50; ++i) {
+        if (auto token = wsm::core::read_api_token(root);
+            token && wsm::core::verify_api_listener(wsm::core::sibling_daemon_exe(), wsm::product::kApiPort))
+            return *token;
+        Sleep(100);
+    }
+    return {};
 }
 
-std::string json_field(const std::string& json, const std::string& key) {
-    auto k = json.find("\"" + key + "\":\"");
-    if (k == std::string::npos) return {};
-    k += key.size() + 4;
-    auto e = json.find('"', k);
-    return e == std::string::npos ? std::string{} : json.substr(k, e - k);
+// The reply body as JSON; a discarded value when there was no reply or it isn't JSON.
+nlohmann::json call(const std::string& method, const std::string& path, const std::string& token,
+                    const nlohmann::json& body, DWORD timeout_ms) {
+    const auto reply = wsm::api::request(method, path, token, method == "POST" ? body.dump() : std::string(), timeout_ms);
+    if (reply.status == 0) return nlohmann::json(nlohmann::json::value_t::discarded);
+    return nlohmann::json::parse(reply.body, nullptr, false);
+}
+
+std::string text_field(const nlohmann::json& j, const char* key) {
+    return j.is_object() && j.contains(key) && j[key].is_string() ? j[key].get<std::string>() : std::string();
 }
 
 void error_box(const std::wstring& msg) {
-    MessageBoxW(nullptr, msg.c_str(), L"WSM", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+    MessageBoxW(nullptr, msg.c_str(), L"Hermit", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
 }
 
 std::wstring widen(const std::string& s) {
@@ -89,25 +97,6 @@ std::wstring widen(const std::string& s) {
 
 } // namespace
 
-std::string get(const std::string& path) {
-    SOCKET s = connect_wsmd();
-    if (s == INVALID_SOCKET) return {};
-    DWORD to = 10000;
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&to), sizeof(to));
-    std::string req = "GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
-    send(s, req.data(), static_cast<int>(req.size()), 0);
-    std::string resp; char buf[4096]; int n;
-    while ((n = recv(s, buf, sizeof(buf), 0)) > 0) resp.append(buf, n);
-    closesocket(s);
-    auto p = resp.find("\r\n\r\n");
-    return p == std::string::npos ? resp : resp.substr(p + 4);
-}
-
-int json_int(const std::string& json, const std::string& key) {
-    auto k = json.find("\"" + key + "\":");
-    return k == std::string::npos ? 0 : std::atoi(json.c_str() + k + key.size() + 3);
-}
-
 std::string utf8(const std::wstring& w) {
     int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr);
     std::string s(n > 0 ? n - 1 : 0, '\0');
@@ -117,19 +106,19 @@ std::string utf8(const std::wstring& w) {
 
 // Progress dialog for an install started from Explorer. The service does the work; this
 // polls its status and closes when the app is installed (the app then opens by itself).
-struct InstallUi { std::string result; std::wstring title; };
+struct InstallUi { nlohmann::json result; std::string token; };
 
 HRESULT CALLBACK install_cb(HWND h, UINT msg, WPARAM, LPARAM, LONG_PTR ref) {
     auto* ui = reinterpret_cast<InstallUi*>(ref);
     if (msg == TDN_CREATED) {
         SendMessageW(h, TDM_SET_PROGRESS_BAR_RANGE, 0, MAKELPARAM(0, 100));
     } else if (msg == TDN_TIMER) {
-        std::string st = get("/api/apps/install/status");
-        if (st.empty()) return S_OK;
-        SendMessageW(h, TDM_SET_PROGRESS_BAR_POS, json_int(st, "percent"), 0);
-        std::wstring stage = widen(json_field(st, "stage"));
+        const nlohmann::json st = call("GET", "/api/apps/install/status", ui->token, {}, 10000);
+        if (!st.is_object()) return S_OK;
+        SendMessageW(h, TDM_SET_PROGRESS_BAR_POS, st.value("percent", 0), 0);
+        std::wstring stage = widen(text_field(st, "stage"));
         SendMessageW(h, TDM_SET_ELEMENT_TEXT, TDE_CONTENT, reinterpret_cast<LPARAM>(stage.c_str()));
-        if (st.find("\"done\":true") != std::string::npos) {
+        if (st.value("done", false)) {
             ui->result = st;
             SendMessageW(h, TDM_CLICK_BUTTON, IDOK, 0);
         }
@@ -137,18 +126,19 @@ HRESULT CALLBACK install_cb(HWND h, UINT msg, WPARAM, LPARAM, LONG_PTR ref) {
     return S_OK;
 }
 
-int install(const std::wstring& file) {
+int install(const std::wstring& file, const std::string& token) {
     std::wstring name = std::filesystem::path(file).filename().wstring();
-    std::string r = post("/api/apps/install", utf8(file));
-    if (r.empty()) { error_box(L"WSM's service didn't respond."); return 1; }
-    if (r.find("\"ok\":false") != std::string::npos) { error_box(widen(json_field(r, "error"))); return 1; }
+    const nlohmann::json r = call("POST", "/api/apps/install", token, {{"path", utf8(file)}}, 60000);
+    if (!r.is_object()) { error_box(L"Hermit's service didn't respond."); return 1; }
+    if (!r.value("ok", false)) { error_box(widen(text_field(r, "error"))); return 1; }
 
     InstallUi ui;
+    ui.token = token;
     TASKDIALOGCONFIG c{};
     c.cbSize = sizeof(c);
     c.dwFlags = TDF_SHOW_PROGRESS_BAR | TDF_CALLBACK_TIMER | TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
     c.dwCommonButtons = TDCBF_CLOSE_BUTTON;
-    c.pszWindowTitle = L"WSM";
+    c.pszWindowTitle = L"Hermit";
     std::wstring head = L"Installing " + name;
     c.pszMainInstruction = head.c_str();
     c.pszContent = L"Getting ready";
@@ -161,14 +151,14 @@ int install(const std::wstring& file) {
     if (tdi) {
         tdi(&c, nullptr, nullptr, nullptr);
     } else {
-        for (int i = 0; i < 3600 && ui.result.empty(); ++i) {
+        for (int i = 0; i < 3600 && ui.result.is_null(); ++i) {
             Sleep(1000);
-            std::string st = get("/api/apps/install/status");
-            if (st.find("\"done\":true") != std::string::npos) ui.result = st;
+            const nlohmann::json st = call("GET", "/api/apps/install/status", token, {}, 10000);
+            if (st.is_object() && st.value("done", false)) ui.result = st;
         }
     }
-    if (!ui.result.empty() && ui.result.find("\"ok\":false") != std::string::npos) {
-        error_box(widen(json_field(ui.result, "error")));
+    if (ui.result.is_object() && !ui.result.value("ok", true)) {
+        error_box(widen(text_field(ui.result, "error")));
         return 1;
     }
     return 0;
@@ -177,7 +167,7 @@ int install(const std::wstring& file) {
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     int argc = 0;
     wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    if (argc < 2) { error_box(L"This shortcut doesn't name an app. Remove it and add the app again in WSM."); return 2; }
+    if (argc < 2) { error_box(L"This shortcut doesn't name an app. Remove it and add the app again in Hermit."); return 2; }
     if (std::wstring(argv[1]) == L"--background") {
         WSADATA w{}; WSAStartup(MAKEWORD(2, 2), &w);
         ensure_service();
@@ -186,24 +176,28 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (std::wstring(argv[1]) == L"--install" || std::wstring(argv[1]) == L"open") {
         if (argc < 3) return 2;
         WSADATA w{}; WSAStartup(MAKEWORD(2, 2), &w);
-        if (!ensure_service()) { error_box(L"WSM's service couldn't start."); return 1; }
+        if (!ensure_service()) { error_box(L"Hermit's service couldn't start."); return 1; }
+        const std::string token = api_token();
+        if (token.empty()) { error_box(L"Hermit's service didn't start."); return 1; }
         AllowSetForegroundWindow(ASFW_ANY);
-        return install(argv[2]);
+        return install(argv[2], token);
     }
-    std::wstring wid = argv[1];
-    std::string id(wid.begin(), wid.end());
+    const std::string id = utf8(argv[1]);
 
     WSADATA wsa{};
     WSAStartup(MAKEWORD(2, 2), &wsa);
-    if (!ensure_service()) { error_box(L"The macOS runtime couldn't start. Open WSM to see what's wrong."); return 1; }
+    if (!ensure_service()) { error_box(L"The macOS runtime couldn't start. Open Hermit to see what's wrong."); return 1; }
+    const std::string token = api_token();
+    if (token.empty()) { error_box(L"Hermit's service didn't start."); return 1; }
 
     // Let the service bring the app's window to the front (the user just clicked its shortcut).
     AllowSetForegroundWindow(ASFW_ANY);
-    std::string r = post("/api/apps/launch", id);
+    // The launch job may boot macOS first (minutes); wait for it at most 15 minutes.
+    const nlohmann::json r = wsm::api::run_job("/api/apps/launch", {{"id", id}}, token, 900000).value_or(nlohmann::json());
     WSACleanup();
-    if (r.empty()) { error_box(L"The macOS runtime didn't respond. Open WSM to see what's wrong."); return 1; }
-    if (r.find("\"ok\":false") != std::string::npos) {
-        std::string e = json_field(r, "error");
+    if (!r.is_object()) { error_box(L"The macOS runtime didn't respond. Open Hermit to see what's wrong."); return 1; }
+    if (!r.value("ok", false)) {
+        std::string e = text_field(r, "error");
         error_box(e.empty() ? L"The app couldn't be opened." : widen(e));
         return 1;
     }

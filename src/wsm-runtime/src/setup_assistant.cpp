@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace wsm::runtime {
@@ -65,11 +67,11 @@ struct WhiteCardRect {
 // Locate macOS Setup Assistant's centered white 800x600 (or 2x 1600x1200) card in pixel
 // coordinates so matching works regardless of display resolution, aspect ratio, DPI scaling,
 // or menu-bar centering offsets.
-WhiteCardRect detect_white_card(const uint8_t* rgb, int width, int height) {
+WhiteCardRect detect_white_card(const uint8_t* rgb, int width, int height, int min_level = 246) {
     if (width < 480 || height < 270) return {};
     auto is_white = [&](int x, int y) {
         const size_t off = (static_cast<size_t>(y) * width + x) * 3;
-        return rgb[off] >= 246 && rgb[off + 1] >= 246 && rgb[off + 2] >= 246;
+        return rgb[off] >= min_level && rgb[off + 1] >= min_level && rgb[off + 2] >= min_level;
     };
     const int x_start = width / 10;
     const int x_end = width * 9 / 10;
@@ -131,8 +133,35 @@ WhiteCardRect detect_white_card(const uint8_t* rgb, int width, int height) {
 }
 }
 
-bool setup_assistant_card_visible(const uint8_t* rgb, int width, int height) {
-    return rgb && detect_white_card(rgb, width, height).valid;
+bool setup_assistant_card_visible(const uint8_t* rgb, int width, int height, int min_level) {
+    return rgb && detect_white_card(rgb, width, height, min_level).valid;
+}
+
+bool recovery_screen_visible(const uint8_t* rgb, int width, int height) {
+    if (!rgb || width < 160 || height < 90) return false;
+    auto at = [&](int x, int y) { return rgb + (static_cast<size_t>(y) * width + x) * 3; };
+    auto hi = [](const uint8_t* p) { return std::max({p[0], p[1], p[2]}); };
+    auto neutral_dark = [&](const uint8_t* p) {
+        const int mx = hi(p), mn = std::min({p[0], p[1], p[2]});
+        return mx - mn <= 12 && mx >= 8 && mx <= 70;   // not the boot screen's pure black
+    };
+    const int sx = std::max(1, width / 320), sy = std::max(1, height / 180);
+    const int bar = std::max(1, height * 2 / 100);       // the menu bar: top 2 % of the screen
+    size_t body = 0, dark = 0;
+    for (int y = bar * 2; y < height; y += sy)
+        for (int x = 0; x < width; x += sx, ++body) dark += neutral_dark(at(x, y));
+    // Recovery's desktop is dark neutral grey; its options window and Terminal cover the rest.
+    if (body == 0 || dark * 100 < body * 80) return false;
+    size_t left = 0, text = 0, middle = 0, plain = 0;
+    for (int y = 0; y < bar; y += 1)
+        for (int x = 0; x < width; x += sx) {
+            const uint8_t* p = at(x, y);
+            if (x < width * 15 / 100) { ++left; text += hi(p) >= 56; }
+            else if (x >= width * 30 / 100 && x < width * 90 / 100) { ++middle; plain += neutral_dark(p) && hi(p) < 56; }
+        }
+    // Menu titles (Apple, "Recovery", File, Edit, Utilities, Window) on the left, nothing mid-bar.
+    // A dark Setup Assistant Welcome screen has no menu titles at all.
+    return left && middle && text * 50 >= left && plain * 100 >= middle * 95;
 }
 
 SetupAssistantAction recognize_setup_assistant(const uint8_t* rgb, int width, int height) {
@@ -441,5 +470,109 @@ SetupAssistantAction recognize_setup_assistant(const uint8_t* rgb, int width, in
     // Tight threshold intentionally rejects unfamiliar OS versions, languages and screens.
     if (best_action.step == SetupAssistantStep::Unknown || best_error > kMaxError) return {};
     return best_action;
+}
+}
+
+namespace wsm::runtime {
+namespace {
+const uint8_t* pixel(const uint8_t* rgb, int width, int x, int y) { return rgb + (static_cast<size_t>(y) * width + x) * 3; }
+int bin_of(const uint8_t* p) { return (p[0] >> 3) << 10 | (p[1] >> 3) << 5 | (p[2] >> 3); }
+struct Bin { size_t n = 0; uint64_t r = 0, g = 0, b = 0; };
+void add(Bin& bin, const uint8_t* p) { ++bin.n; bin.r += p[0]; bin.g += p[1]; bin.b += p[2]; }
+Rgb mean(const Bin& bin) {
+    return {static_cast<int>(bin.r / bin.n), static_cast<int>(bin.g / bin.n), static_cast<int>(bin.b / bin.n)};
+}
+}
+
+bool terminal_background_seen(const uint8_t* rgb, int width, int height, const std::vector<Rgb>& backgrounds) {
+    if (!rgb || width <= 0 || height <= 0) return false;
+    // Each channel near the measured colour and its tint too, so a neutral grey never passes for slate.
+    auto near = [](const uint8_t* p, const Rgb& c) {
+        return std::abs(p[0] - c.r) <= 9 && std::abs(p[1] - c.g) <= 9 && std::abs(p[2] - c.b) <= 9 &&
+               std::abs((p[1] - p[0]) - (c.g - c.r)) <= 8 && std::abs((p[2] - p[0]) - (c.b - c.r)) <= 8;
+    };
+    size_t hit = 0, n = 0;
+    for (int y = 0; y < height; y += 6)
+        for (int x = 0; x < width; x += 6, ++n) {
+            const uint8_t* p = pixel(rgb, width, x, y);
+            for (const auto& c : backgrounds)
+                if (near(p, c)) { ++hit; break; }
+        }
+    return n && hit * 20 > n;   // > 5 % of the screen
+}
+
+std::optional<Rgb> new_uniform_area(const uint8_t* before, const uint8_t* after, int width, int height) {
+    if (!before || !after || width <= 0 || height <= 0) return std::nullopt;
+    const int step = std::max(1, width / 320);
+    std::unordered_map<int, Bin> bins;
+    size_t n = 0;
+    for (int y = 0; y < height; y += step)
+        for (int x = 0; x < width; x += step, ++n) {
+            const uint8_t *a = pixel(before, width, x, y), *b = pixel(after, width, x, y);
+            if (std::abs(a[0] - b[0]) + std::abs(a[1] - b[1]) + std::abs(a[2] - b[2]) > 24) add(bins[bin_of(b)], b);
+        }
+    const Bin* top = nullptr;
+    for (const auto& [key, bin] : bins)
+        if (!top || bin.n > top->n) top = &bin;
+    if (!top || top->n * 10 <= n) return std::nullopt;   // > 10 %: larger than an open menu
+    return mean(*top);
+}
+
+std::vector<std::pair<int, int>> menu_title_spans(const uint8_t* rgb, int width, int height) {
+    std::vector<std::pair<int, int>> spans;
+    if (!rgb || width <= 0 || height <= 0) return spans;
+    const int bar = std::max(1, height * 2 / 100);
+    // The bar's own colour is its most common one; text is whatever differs clearly (light or dark bar).
+    std::unordered_map<int, Bin> bins;
+    for (int y = 0; y < bar; ++y)
+        for (int x = 0; x < width; ++x) add(bins[bin_of(pixel(rgb, width, x, y))], pixel(rgb, width, x, y));
+    const Bin* top = nullptr;
+    for (const auto& [key, bin] : bins)
+        if (!top || bin.n > top->n) top = &bin;
+    const Rgb bg = mean(*top);
+    const int gap = std::max(2, width / 100);   // wider than a word space, narrower than between titles
+    int last = -1 - gap;
+    for (int x = 0; x < width; ++x) {
+        bool text = false;
+        for (int y = 0; y < bar && !text; ++y) {
+            const uint8_t* p = pixel(rgb, width, x, y);
+            text = std::abs(p[0] - bg.r) + std::abs(p[1] - bg.g) + std::abs(p[2] - bg.b) > 90;
+        }
+        if (!text) continue;
+        if (x - last > gap) spans.push_back({x, x + 1});
+        spans.back().second = x + 1;
+        last = x;
+    }
+    return spans;
+}
+
+std::optional<int> menu_title_near(const std::vector<std::pair<int, int>>& spans, int x, int tolerance) {
+    std::optional<int> best;
+    int best_d = tolerance + 1;
+    for (const auto& [x0, x1] : spans) {
+        const int d = x < x0 ? x0 - x : x >= x1 ? x - (x1 - 1) : 0;
+        if (d < best_d) { best_d = d; best = (x0 + x1) / 2; }
+    }
+    return best;
+}
+
+std::string screen_colour_summary(const uint8_t* rgb, int width, int height) {
+    if (!rgb || width <= 0 || height <= 0) return {};
+    const int step = std::max(1, width / 320);
+    std::unordered_map<int, Bin> bins;
+    size_t n = 0;
+    for (int y = 0; y < height; y += step)
+        for (int x = 0; x < width; x += step, ++n) add(bins[bin_of(pixel(rgb, width, x, y))], pixel(rgb, width, x, y));
+    std::vector<const Bin*> order;
+    for (const auto& [key, bin] : bins) order.push_back(&bin);
+    std::sort(order.begin(), order.end(), [](const Bin* a, const Bin* b) { return a->n > b->n; });
+    std::string out;
+    for (size_t i = 0; i < order.size() && i < 5; ++i) {
+        const Rgb c = mean(*order[i]);
+        if (!out.empty()) out += "; ";
+        out += std::to_string(c.r) + "," + std::to_string(c.g) + "," + std::to_string(c.b) + " " +
+               std::to_string(order[i]->n * 100 / n) + "%";
+    }
+    return out;
 }
 }

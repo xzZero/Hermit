@@ -13,3 +13,6 @@ target_link_libraries(wsm-compositor PUBLIC
     dcomp
     user32
 )
+
+# Header-only product identifiers (window class names).
+target_include_directories(wsm-compositor PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-core/include")

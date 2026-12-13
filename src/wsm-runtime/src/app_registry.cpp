@@ -1,12 +1,17 @@
 #include "wsm/paths.hpp"
 #include "wsm/app_registry.hpp"
+#include "wsm/product.hpp"
+#include "wsm/ssh_tools.hpp"
 
 #include <windows.h>
+
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <sstream>
 
 namespace wsm::runtime {
@@ -18,22 +23,6 @@ uint32_t bswap32(uint32_t v) noexcept {
            ((v & 0x0000FF00u) << 8)  |
            ((v & 0x00FF0000u) >> 8)  |
            ((v & 0xFF000000u) >> 24);
-}
-
-std::string json_escape(const std::string& s) {
-    std::string out;
-    out.reserve(s.size() + 8);
-    for (char c : s) {
-        switch (c) {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            default: out.push_back(c); break;
-        }
-    }
-    return out;
 }
 
 // Lightweight XML Info.plist <key>K</key><string>V</string> extractor
@@ -192,65 +181,83 @@ bool inspect_macos_app(const std::string& path, AppBundleInfo& out, std::string&
     return true;
 }
 
+std::string instance_apps_file(const VmPaths& vm) {
+    namespace fs = std::filesystem;
+    const fs::path file = vm.config_dir() / "apps.json";
+    const fs::path global = vm.root / "runtime" / "config" / "apps.json";
+    const VmPaths def{vm.root, wsm::product::kVmName};
+    std::error_code ec;
+    if (!vm.is_default() && default_instance(vm.root) == vm.name && !fs::exists(file, ec) && fs::exists(global, ec) &&
+        !fs::exists(def.vm_toml(), ec)) {
+        fs::create_directories(vm.config_dir(), ec);
+        // A failed move leaves the list where it was; this instance's library then starts empty
+        // and the app scan fills it from macOS.
+        if (!MoveFileExW(global.c_str(), file.c_str(), MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH))
+            std::cerr << "[apps] could not move " << global.string() << " to " << file.string() << " (" << GetLastError() << ")\n";
+    }
+    return file.string();
+}
+
 AppRegistry::AppRegistry(std::string storage_file) : storage_file_(std::move(storage_file)) {}
 
+// apps.json (TD-19): an array of objects with the fields to_json() writes. A file that is not
+// valid JSON loads as an empty registry and gives false; it never throws.
 bool AppRegistry::load() {
     apps_.clear();
-    std::ifstream f(storage_file_);
+    std::ifstream f(storage_file_, std::ios::binary);
     if (!f) return true;
-    // Simple line-oriented reload for our structured JSON entries
-    std::string line;
-    AppBundleInfo cur{};
-    bool in_obj = false;
-    auto extract_val = [](const std::string& l) -> std::string {
-        auto colon = l.find(':');
-        if (colon == std::string::npos) return {};
-        auto q1 = l.find('"', colon + 1);
-        if (q1 == std::string::npos) return {};
-        std::string value;
-        for (size_t i = q1 + 1; i < l.size(); ++i) {
-            char c = l[i];
-            if (c == '"') return value;
-            if (c == '\\' && i + 1 < l.size()) {
-                c = l[++i];
-                if (c == 'n') c = '\n';
-                else if (c == 'r') c = '\r';
-                else if (c == 't') c = '\t';
-            }
-            value += c;
-        }
-        return {};
+    const auto doc = nlohmann::json::parse(f, nullptr, false);
+    if (doc.is_discarded() || !doc.is_array()) {
+        // Keep what was there before anything is saved over it; without a backup, never save.
+        f.close();
+        std::error_code ec;
+        const std::string backup = storage_file_ + ".corrupt-" + std::to_string(GetTickCount64());
+        keep_file_ = !std::filesystem::copy_file(storage_file_, backup, std::filesystem::copy_options::none, ec);
+        return false;
+    }
+    keep_file_ = false;
+    const auto text = [](const nlohmann::json& o, const char* key) {
+        const auto v = o.find(key);
+        return v != o.end() && v->is_string() ? v->get<std::string>() : std::string();
     };
-    while (std::getline(f, line)) {
-        const auto start = line.find_first_not_of(" \t\r\n");
-        if (start != std::string::npos && line[start] == '{') { cur = AppBundleInfo{}; in_obj = true; }
-        else if (start != std::string::npos && line[start] == '}' && in_obj) {
-            if (!cur.id.empty()) apps_.push_back(cur);
-            in_obj = false;
-        } else if (in_obj) {
-            if (line.find("\"id\"") != std::string::npos) cur.id = extract_val(line);
-            else if (line.find("\"name\"") != std::string::npos) cur.name = extract_val(line);
-            else if (line.find("\"version\"") != std::string::npos) cur.version = extract_val(line);
-            else if (line.find("\"min_macos\"") != std::string::npos) cur.min_macos = extract_val(line);
-            else if (line.find("\"bundle_path\"") != std::string::npos) cur.bundle_path = extract_val(line);
-            else if (line.find("\"executable_path\"") != std::string::npos) cur.executable_path = extract_val(line);
-            else if (line.find("\"arch\"") != std::string::npos) {
-                std::string a = extract_val(line);
-                if (a == "x86_64") cur.arch = BinaryArch::X86_64;
-                else if (a == "arm64") cur.arch = BinaryArch::Arm64;
-                else if (a.find("universal") != std::string::npos) cur.arch = BinaryArch::Universal;
-                cur.requires_arm64_translation = (cur.arch == BinaryArch::Arm64);
-            }
-        }
+    for (const auto& o : doc) {
+        if (!o.is_object()) continue;
+        AppBundleInfo cur{};
+        cur.id = text(o, "id");
+        if (cur.id.empty()) continue;
+        cur.name = text(o, "name");
+        cur.version = text(o, "version");
+        cur.min_macos = text(o, "min_macos");
+        cur.bundle_path = text(o, "bundle_path");
+        cur.executable_path = text(o, "executable_path");
+        cur.icon_path = text(o, "icon_path");
+        const std::string arch = text(o, "arch");
+        if (arch == "x86_64") cur.arch = BinaryArch::X86_64;
+        else if (arch == "arm64") cur.arch = BinaryArch::Arm64;
+        else if (arch.find("universal") != std::string::npos) cur.arch = BinaryArch::Universal;
+        const auto translate = o.find("requires_arm64_translation");
+        cur.requires_arm64_translation = translate != o.end() && translate->is_boolean() ? translate->get<bool>() : cur.arch == BinaryArch::Arm64;
+        apps_.push_back(cur);
     }
     return true;
 }
 
+// Written to a temporary file and renamed over apps.json, so a crash never leaves half a file.
 bool AppRegistry::save() const {
-    std::filesystem::create_directories(std::filesystem::path(storage_file_).parent_path());
-    std::ofstream f(storage_file_, std::ios::trunc);
-    if (!f) return false;
-    f << to_json();
+    if (keep_file_) return false;   // a broken apps.json that could not be backed up
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(storage_file_).parent_path(), ec);
+    const std::string tmp = storage_file_ + ".tmp-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(GetCurrentThreadId());
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        f << to_json();
+        f.close();
+        if (!f) { std::filesystem::remove(tmp, ec); return false; }
+    }
+    if (!MoveFileExA(tmp.c_str(), storage_file_.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        std::filesystem::remove(tmp, ec);
+        return false;
+    }
     return true;
 }
 
@@ -271,12 +278,14 @@ bool AppRegistry::register_app(const std::string& raw_path, AppBundleInfo& out, 
     auto run_7z = [](const std::string& archive, const fs::path& out_dir) -> int {
         std::error_code ec;
         fs::create_directories(out_dir, ec);
-        // Use CreateProcessA directly (never std::system / cmd.exe quote mangling!)
-        std::string cmd = "\"C:\\Program Files\\7-Zip\\7z.exe\" x -y -o\"" + out_dir.string() + "\" \"" + archive + "\"";
+        // Only 7-Zip's own install folder (TD-33); CreateProcess directly, never cmd.exe quoting.
+        const fs::path seven = seven_zip_exe();
+        if (seven.empty()) return 99;
+        std::string cmd = "\"" + seven.string() + "\" x -y -o\"" + out_dir.string() + "\" \"" + archive + "\"";
         STARTUPINFOA si{};
         si.cb = sizeof(si);
         PROCESS_INFORMATION pi{};
-        if (!CreateProcessA("C:\\Program Files\\7-Zip\\7z.exe", cmd.data(),
+        if (!CreateProcessA(seven.string().c_str(), cmd.data(),
                             nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
             return 99;
         }
@@ -342,7 +351,7 @@ bool AppRegistry::register_app(const std::string& raw_path, AppBundleInfo& out, 
     };
 
     if (fs::is_regular_file(path)) {
-        // Also stage original package into W:\Applications (F:\WSM\fs\Applications) for native guest-side installation
+        // Also stage original package into W:\Applications (F:\Hermit\fs\Applications) for native guest-side installation
         std::error_code copy_ec;
         fs::create_directories(wsm::core::resolve_wsm_root() + "\\fs\\Applications", copy_ec);
         fs::copy_file(path, fs::path(wsm::core::resolve_wsm_root() + "\\fs\\Applications") / fs::path(path).filename(),
@@ -359,7 +368,7 @@ bool AppRegistry::register_app(const std::string& raw_path, AppBundleInfo& out, 
             // even though all regular files and Info.plist/Mach-O binaries extracted cleanly.
             int rc = run_7z(path, extract_dir);
             if (rc == 99) {
-                err = "7-Zip executable not found at C:\\Program Files\\7-Zip\\7z.exe";
+                err = "7-Zip wasn't found in Program Files\\7-Zip (64-bit or 32-bit). Install 7-Zip, then try again.";
                 return false;
             }
             if (rc >= 2 && fs::is_empty(extract_dir, ec)) {
@@ -428,23 +437,13 @@ bool AppRegistry::find(const std::string& id, AppBundleInfo& out) const {
 }
 
 std::string AppRegistry::to_json() const {
-    std::ostringstream oss;
-    oss << "[\n";
-    for (size_t i = 0; i < apps_.size(); ++i) {
-        const auto& a = apps_[i];
-        oss << "  {\n"
-            << "    \"id\": \"" << json_escape(a.id) << "\",\n"
-            << "    \"name\": \"" << json_escape(a.name) << "\",\n"
-            << "    \"version\": \"" << json_escape(a.version) << "\",\n"
-            << "    \"min_macos\": \"" << json_escape(a.min_macos) << "\",\n"
-            << "    \"bundle_path\": \"" << json_escape(a.bundle_path) << "\",\n"
-            << "    \"executable_path\": \"" << json_escape(a.executable_path) << "\",\n"
-            << "    \"arch\": \"" << arch_to_string(a.arch) << "\",\n"
-            << "    \"requires_arm64_translation\": " << (a.requires_arm64_translation ? "true" : "false") << "\n"
-            << "  }" << (i + 1 < apps_.size() ? "," : "") << "\n";
-    }
-    oss << "]\n";
-    return oss.str();
+    nlohmann::json list = nlohmann::json::array();
+    for (const auto& a : apps_)
+        list.push_back({{"id", a.id}, {"name", a.name}, {"version", a.version}, {"min_macos", a.min_macos},
+                        {"bundle_path", a.bundle_path}, {"executable_path", a.executable_path}, {"icon_path", a.icon_path},
+                        {"arch", arch_to_string(a.arch)}, {"requires_arm64_translation", a.requires_arm64_translation}});
+    // Invalid UTF-8 from an odd Info.plist is replaced, never thrown.
+    return list.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
 }
 
 } // namespace wsm::runtime

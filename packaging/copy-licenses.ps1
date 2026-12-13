@@ -6,15 +6,8 @@ param(
     [Parameter(Mandatory = $true)][string]$QemuDir
 )
 $ErrorActionPreference = 'Stop'
-$required = @(
-    'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md',
-    'LICENSES/third-party/GPL-2.0.txt', 'LICENSES/third-party/GPL-3.0.txt',
-    'LICENSES/third-party/LGPL-3.0.txt', 'LICENSES/third-party/QEMU-COPYING.txt',
-    'LICENSES/third-party/QEMU-LICENSE.txt', 'LICENSES/third-party/reims-vgpu-NOTICE.txt',
-    'LICENSES/third-party/metal2vulkan-NOTICE.txt', 'LICENSES/third-party/maclator-LICENSE.txt',
-    'LICENSES/third-party/rebar-LICENSE.txt', 'LICENSES/third-party/WebView2-LICENSE.txt',
-    'LICENSES/third-party/WebView2-NOTICE.txt'
-)
+. (Join-Path $PSScriptRoot 'stage-utils.ps1')
+$required = Get-ReleaseNoticeFiles
 foreach ($relative in $required) {
     if (-not (Test-Path -LiteralPath (Join-Path $Root $relative) -PathType Leaf)) {
         throw "Missing required release license/notice: $relative"

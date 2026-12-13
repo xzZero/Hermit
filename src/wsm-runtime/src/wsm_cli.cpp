@@ -1,11 +1,13 @@
 #include "wsm/host_probe.hpp"
+#include "wsm/product.hpp"
 #include "wsm/vm_manager.hpp"
 #include "wsm/qmp_unix.hpp"
 #include "wsm/compositor.hpp"
-#include "wsm/services.hpp"
 #include "wsm/app_registry.hpp"
 #include "wsm/shell_integration.hpp"
 #include "wsm/paths.hpp"
+#include "wsm/process_identity.hpp"
+#include "wsm/version.hpp"
 
 #include <windows.h>
 #include <tlhelp32.h>
@@ -17,19 +19,18 @@
 #include <vector>
 
 static void print_usage() {
-    std::cout << "WSM — Windows Subsystem for macOS (CLI v0.1.0)\n"
+    std::cout << "Hermit — Windows Subsystem for macOS (CLI v" << wsm::kWsmVersion << ")\n"
               << "Usage:\n"
-              << "  wsm doctor              Probe WHPX, Vulkan/GPU, storage, and host readiness\n"
-              << "  wsm vm-cmd              Print the configured QEMU WHPX + reims-vgpu command\n"
-              << "  wsm inspect <path>      Inspect a macOS .app bundle or Mach-O binary\n"
-              << "  wsm apps                List registered macOS applications\n"
-              << "  wsm import <path>       Import a macOS .app/.dmg/.pkg and create Start Menu shortcut\n"
-              << "  wsm open <path>         Handle double-clicked .dmg/.pkg/.app from Windows Explorer\n"
-              << "  wsm launch <bundle_id>  Auto-start WSM runtime and launch a registered macOS app\n"
-              << "  wsm register-shell      Register .dmg, .pkg, .app double-click handlers in Windows\n"
-              << "  wsm bench               Measure real DirectComposition full-frame & dirty-rect latency\n"
-              << "  wsm compositor-verify   Verify hardware DirectComposition rootless surface\n"
-              << "  wsm audio-verify        Verify WASAPI low-latency audio endpoint\n";
+              << "  hermitdbg doctor              Probe WHPX, Vulkan/GPU, storage, and host readiness\n"
+              << "  hermitdbg vm-cmd              Print the configured QEMU WHPX + reims-vgpu command\n"
+              << "  hermitdbg inspect <path>      Inspect a macOS .app bundle or Mach-O binary\n"
+              << "  hermitdbg apps                List registered macOS applications\n"
+              << "  hermitdbg import <path>       Import a macOS .app/.dmg/.pkg and create Start Menu shortcut\n"
+              << "  hermitdbg open <path>         Handle double-clicked .dmg/.pkg/.app from Windows Explorer\n"
+              << "  hermitdbg launch <bundle_id>  Auto-start Hermit runtime and launch a registered macOS app\n"
+              << "  hermitdbg register-shell      Register .dmg, .pkg, .app double-click handlers in Windows\n"
+              << "  hermitdbg bench               Measure real DirectComposition full-frame & dirty-rect latency\n"
+              << "  hermitdbg compositor-verify   Verify hardware DirectComposition rootless surface\n";
 }
 
 int main(int argc, char** argv) {
@@ -42,8 +43,8 @@ int main(int argc, char** argv) {
 
     if (cmd == "snap-manager" && argc >= 3) {
         // Dev aid: captures the WSM Manager window (including WebView2 content) to a BMP.
-        HWND h = FindWindowW(L"WsmNativeManagerWindow", nullptr);
-        if (!h) { std::cerr << "WSM window not found\n"; return 1; }
+        HWND h = FindWindowW(wsm::product::kManagerWindowClass, nullptr);
+        if (!h) { std::cerr << "Hermit window not found\n"; return 1; }
         ShowWindow(h, SW_RESTORE); SetForegroundWindow(h); Sleep(500);
         RECT r{}; GetWindowRect(h, &r);
         int w = r.right - r.left, hh = r.bottom - r.top;
@@ -79,7 +80,7 @@ int main(int argc, char** argv) {
 
     if (cmd == "qmp-reset-hold" && argc >= 4) {
         // Resets the runtime and keeps a key combination pressed through firmware start, e.g.
-        // "meta_l+r" for OpenCore's Recovery hotkey. Usage: wsm qmp-reset-hold <combo> <seconds>
+        // "meta_l+r" for OpenCore's Recovery hotkey. Usage: hermitdbg qmp-reset-hold <combo> <seconds>
         wsm::core::QmpUnixClient qmp;
         std::string resp;
         std::string keys;
@@ -109,32 +110,20 @@ int main(int argc, char** argv) {
         reg.load();
         for (const auto& a : reg.list()) {
             wsm::runtime::remove_app_shortcuts(a.name, a.id);
-            std::string ico = wsm::core::resolve_wsm_root() + "\\runtime\\apps\\icons\\" + a.id + ".ico";
-            if (!std::filesystem::exists(ico) && !a.icon_path.empty()) wsm::runtime::convert_icns_to_ico(a.icon_path, ico);
+            std::string ico = wsm::runtime::app_icon_file(wsm::core::resolve_wsm_root(), a.id, ".ico");
+            if (!ico.empty() && !std::filesystem::exists(ico) && !a.icon_path.empty()) wsm::runtime::convert_icns_to_ico(a.icon_path, ico);
             std::string lnk;
             bool ok = wsm::runtime::create_app_start_menu_shortcut(a.name, a.id, ico, lnk);
             std::cout << (ok ? "linked  " : "FAILED  ") << a.name << "  " << lnk << "\n";
         }
-        std::error_code ec;
-        PWSTR p = nullptr;
-        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Programs, 0, nullptr, &p))) {
-            std::filesystem::path old = std::filesystem::path(p) / L"WSM Apps";
-            if (std::filesystem::is_empty(old, ec)) std::filesystem::remove(old, ec);
-        }
-        CoTaskMemFree(p);
         return 0;
     }
 
     if (cmd == "hide-runtime-windows") {
-        // The macOS runtime must never be visible to the user: hide any window owned by QEMU.
-        std::vector<DWORD> pids;
-        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        PROCESSENTRY32W pe{}; pe.dwSize = sizeof(pe);
-        if (snap != INVALID_HANDLE_VALUE && Process32FirstW(snap, &pe)) {
-            do { if (_wcsicmp(pe.szExeFile, L"qemu-system-x86_64.exe") == 0) pids.push_back(pe.th32ProcessID); }
-            while (Process32NextW(snap, &pe));
-        }
-        if (snap != INVALID_HANDLE_VALUE) CloseHandle(snap);
+        // The macOS runtime must never be visible to the user: hide any window owned by this
+        // install's QEMU. WSM's QEMU (same image name, other path) is left alone.
+        std::vector<DWORD> pids = wsm::runtime::processes_running_executable(
+            wsm::runtime::runtime_qemu_executable(wsm::core::resolve_wsm_root()));
         struct Ctx { std::vector<DWORD>* pids; int n; } ctx{&pids, 0};
         EnumWindows([](HWND h, LPARAM l) -> BOOL {
             auto* c = reinterpret_cast<Ctx*>(l);
@@ -204,8 +193,8 @@ int main(int argc, char** argv) {
             std::cerr << "Import failed: " << err << "\n";
             return 1;
         }
-        std::string ico_out = wsm::core::resolve_wsm_root() + "\\runtime\\apps\\icons\\" + info.id + ".ico";
-        if (!info.icon_path.empty()) {
+        std::string ico_out = wsm::runtime::app_icon_file(wsm::core::resolve_wsm_root(), info.id, ".ico");
+        if (!info.icon_path.empty() && !ico_out.empty()) {
             wsm::runtime::convert_icns_to_ico(info.icon_path, ico_out);
         }
         std::string lnk_path;
@@ -226,8 +215,8 @@ int main(int argc, char** argv) {
             std::cerr << "Open failed: " << err << "\n";
             return 1;
         }
-        std::string ico_out = wsm::core::resolve_wsm_root() + "\\runtime\\apps\\icons\\" + info.id + ".ico";
-        if (!info.icon_path.empty()) wsm::runtime::convert_icns_to_ico(info.icon_path, ico_out);
+        std::string ico_out = wsm::runtime::app_icon_file(wsm::core::resolve_wsm_root(), info.id, ".ico");
+        if (!info.icon_path.empty() && !ico_out.empty()) wsm::runtime::convert_icns_to_ico(info.icon_path, ico_out);
         std::string lnk;
         wsm::runtime::create_app_start_menu_shortcut(info.name, info.id, ico_out, lnk);
         std::cout << "Registered & ready to launch: " << info.name << " (" << info.id << ")\n";
@@ -236,7 +225,7 @@ int main(int argc, char** argv) {
 
     if (cmd == "register-shell") {
         std::string err;
-        if (!wsm::runtime::register_windows_shell_associations(wsm::core::resolve_wsm_root() + "\\build\\native\\bin\\wsm.exe", err)) {
+        if (!wsm::runtime::register_windows_shell_associations(wsm::core::resolve_wsm_root() + "\\build\\native\\bin\\hermitlaunch.exe", err)) {
             std::cerr << "Shell registration failed: " << err << "\n";
             return 1;
         }
@@ -317,7 +306,7 @@ int main(int argc, char** argv) {
         desc.pid = GetCurrentProcessId();
         desc.bounds = {120, 120, 640, 360};
         desc.visible = 1;
-        comp.create_or_update_window(desc, "WSM DirectComposition Hardware Surface Check");
+        comp.create_or_update_window(desc, "Hermit DirectComposition Hardware Surface Check");
         Sleep(150);
 
         std::vector<uint8_t> pixels(640u * 360u * 4u, 0xFF);
@@ -339,20 +328,6 @@ int main(int argc, char** argv) {
         Sleep(100);
         comp.stop();
         return presented ? 0 : 1;
-    }
-
-    if (cmd == "audio-verify") {
-        wsm::services::WasapiAudioBridge audio;
-        if (!audio.initialize(48000, 2)) {
-            std::cerr << "WASAPI initialization failed.\n";
-            return 1;
-        }
-        std::cout << "WASAPI initialized on endpoint: " << audio.device_name() << "\n";
-        std::vector<float> silence(480 * 2, 0.0f);
-        bool ok = audio.write_float_pcm(silence.data(), 480);
-        std::cout << "PCM buffer submission: " << (ok ? "OK" : "FAIL") << "\n";
-        audio.shutdown();
-        return ok ? 0 : 1;
     }
 
     print_usage();

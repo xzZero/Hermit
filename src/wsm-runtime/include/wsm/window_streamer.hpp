@@ -12,9 +12,15 @@
 // Limits (honest): frame rate is bounded by screendump (~5-10 fps); windows that overlap
 // inside the runtime show whatever is on top there; the macOS menu bar is not mirrored yet.
 #include "wsm/compositor.hpp"
+#include "wsm/input_map.hpp"
+#include "wsm/macos_profile.hpp"
+#include "wsm/product.hpp"
 #include "wsm/protocol.hpp"
+#include "wsm/share_policy.hpp"
+#include "wsm/window_focus.hpp"
 
 #include <atomic>
+#include <cctype>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -22,11 +28,121 @@
 #include <map>
 #include <set>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
 
 namespace wsm::runtime {
+
+// A double-quoted zsh word for a guest path: a leading $HOME stays live, everything else is
+// literal ("$HOMEx.txt" inside a file name keeps its name).
+inline std::string dq_home(const std::string& p) {
+    std::string o = "\"";
+    size_t i = 0;
+    if (p.compare(0, 5, "$HOME") == 0 && (p.size() == 5 || p[5] == '/')) { o += "$HOME"; i = 5; }
+    for (; i < p.size(); ++i) {
+        const char c = p[i];
+        if (c == '"' || c == '\\' || c == '$' || c == '`') o += '\\';
+        o += c;
+    }
+    return o + "\"";
+}
+
+// One item dropped on a macOS app window (L-110). share_guest: its path in a share ("" when no
+// share covers it or sharing is off); name: its file name in UTF-8. Inside a share it opens in
+// place; a file outside every share is first copied to ~/Downloads/WSM/<copy_name> (letters,
+// digits and ".-_" kept, every other byte "_"). nullopt: a folder outside every share, or a name
+// that is empty or dots only.
+struct DropPlan {
+    std::string open_path;   // for dq_home
+    std::string copy_name;   // "" = no copy
+};
+inline std::optional<DropPlan> plan_drop(const std::string& share_guest, const std::string& name, bool is_dir) {
+    if (!share_guest.empty()) return DropPlan{share_guest, {}};
+    if (is_dir) return std::nullopt;
+    std::string safe;
+    for (char c : name) safe += (std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_') ? c : '_';
+    if (safe.find_first_not_of('.') == std::string::npos) return std::nullopt;   // "", ".", "..": would leave Downloads/WSM
+    return DropPlan{"$HOME/Downloads/WSM/" + safe, safe};
+}
+
+// The guest command that opens the dropped items (args: " " + dq_home(path) each). Finder
+// reveals them, any other app opens them; a bundle id with other characters is not used.
+inline std::string drop_open_command(const std::string& bundle, const std::string& args) {
+    bool ok = !bundle.empty();
+    for (char c : bundle) if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_')) ok = false;
+    if (ok && bundle == "com.apple.finder") return "open -R" + args;
+    if (ok) return "open -b " + bundle + args;
+    return "open" + args;
+}
+
+// A link in the Mac home folder ("Windows Desktop", ...) and its target under $HOME/Windows,
+// or an empty target when no share covers that Windows folder.
+struct HomeLink { std::string name; std::string target; };
+
+// zsh commands for the home links once ~/Windows is mounted (L-116): made from the paths the host
+// knows, without listing the network volume (macOS' privacy rules refuse that to SSH, and an
+// unmatched zsh glob aborted the whole line). Each step stands alone. A home link whose Windows
+// folder no share covers is removed only when it points into ~/Windows (P0 left links into C/
+// and G/). The /Volumes/<share> links are hermit-guest-setup.sh's alone (P2 C2).
+inline std::string home_links_script(const std::vector<HomeLink>& home_links) {
+    std::string s;
+    for (const auto& h : home_links) {
+        const std::string link = dq_home("$HOME/" + h.name);
+        if (h.target.empty())
+            s += "[ -L " + link + " ] && case \"$(readlink " + link + ")\" in \"$HOME/Windows/\"*) rm -f " + link + ";; esac; ";
+        else   // a real folder of that name stays
+            s += "[ -e " + link + " ] && [ ! -L " + link + " ] || ln -sfn " + dq_home(h.target) + " " + link + "; ";
+    }
+    return s + "true";
+}
+
+// Quits a Mac app whose last window the user closed (TD-25): sends it AppleScript's quit, so it
+// can show its "Save changes?" sheet and quit when the user answers. Never kills the app
+// (L-117): when osascript fails (no Automation consent, timeout) the app keeps running and the
+// quit is reported as not confirmed. osascript does not wait for the app (ignoring application
+// responses), so its exit code only says whether macOS delivered the quit. Empty when the
+// bundle id is outside [A-Za-z0-9.-_]{1,200}.
+inline std::string graceful_quit_script(const std::string& bundle_id) {
+    bool safe = !bundle_id.empty() && bundle_id.size() <= 200;
+    for (char c : bundle_id)
+        safe = safe && ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_');
+    if (!safe) return {};
+    return "osascript -e \"ignoring application responses\" -e \"tell application id \\\"" + bundle_id +
+           "\\\" to quit\" -e \"end ignoring\" >/dev/null 2>&1";
+}
+inline bool quit_request_confirmed(int exit_code) { return exit_code == 0; }
+// Only on the user's explicit force quit (POST /api/apps/force-quit).
+inline std::string force_quit_script(uint32_t pid) { return "kill -TERM " + std::to_string(pid); }
+
+// Quits that macOS did not confirm, kept so the user can see them and force quit one.
+// Not thread-safe; WindowStreamer locks it.
+class QuitLedger {
+public:
+    struct Entry { uint32_t pid; std::string bundle; int64_t at_ms; };
+    // shortcut: a guest pid could be reused within kKeepMs; acceptable for a user-confirmed
+    // force quit, revisit if apps get restarted often under the same pid range.
+    static constexpr int64_t kKeepMs = 10 * 60 * 1000;
+    void add(uint32_t pid, const std::string& bundle, int64_t now_ms) {
+        drop_expired(now_ms);
+        for (auto& e : entries_) if (e.pid == pid) { e = {pid, bundle, now_ms}; return; }
+        entries_.push_back({pid, bundle, now_ms});
+    }
+    std::vector<Entry> list(int64_t now_ms) { drop_expired(now_ms); return entries_; }
+    // Removes and returns true when pid is listed and not expired.
+    bool take(uint32_t pid, int64_t now_ms) {
+        drop_expired(now_ms);
+        for (auto it = entries_.begin(); it != entries_.end(); ++it)
+            if (it->pid == pid) { entries_.erase(it); return true; }
+        return false;
+    }
+private:
+    void drop_expired(int64_t now_ms) {
+        std::erase_if(entries_, [now_ms](const Entry& e) { return now_ms - e.at_ms > kKeepMs; });
+    }
+    std::vector<Entry> entries_;
+};
 
 class WindowStreamer {
 public:
@@ -41,6 +157,10 @@ public:
     bool on_mouse_button(const proto::InputMouseButtonEvent& ev);
     bool on_scroll(const proto::InputScrollEvent& ev);
     bool on_key(const proto::InputKeyEvent& ev);
+    // KB-1: the [keyboard] mapping for the keys from now on (Settings applies it at once).
+    void set_keyboard(const KeyboardMap& map);
+    // B-6: [input] scrollDirection = natural (true) or windows (false) from now on.
+    void set_natural_scroll(bool natural) { natural_scroll_.store(natural); }
     void debug_key(const std::string& qcode);   // diagnostics: a key press through the real input path
     bool on_window_action(const proto::WindowActionEvent& ev);
     // Why an opened app shows no window (#155): "<reason> <detail>" from wsm-app-check.sh, or empty.
@@ -50,12 +170,15 @@ public:
 
     // Opens an app inside the runtime by bundle identifier (falls back to a path/name).
     bool launch_app(const std::string& bundle_id_or_path, std::string& err);
-    // Runs a shell command inside the runtime as the runtime user. Returns exit code.
+    // Runs a shell command inside the runtime as the runtime user. Returns exit code, or
+    // kGuestScriptTimedOut (guest_setup.hpp) when timeout_ms ran out and ssh was killed.
     int guest_exec(const std::string& command, std::string* out = nullptr, uint32_t timeout_ms = 60000,
                    const std::function<void(const std::string&)>& on_line = {}) const;
     // Runs a short command over the persistent shell session (fast path). Returns exit code.
     int quick(const std::string& command, std::string* out = nullptr, uint32_t timeout_ms = 15000,
               bool counts_as_activity = true);
+    // The host's scratch folder in the guest, relative to $HOME (product::kGuestCacheDir), made first.
+    std::string guest_cache();
     // Copies a file into / out of the runtime user's home (remote paths relative to $HOME).
     bool copy_to_guest(const std::string& local, const std::string& remote_rel) const;
     bool copy_from_guest(const std::string& remote, const std::string& local) const;
@@ -63,9 +186,14 @@ public:
     // set_guest_clipboard puts Windows' clipboard text on the Mac pasteboard.
     void set_on_guest_clipboard(std::function<void(const std::string&)> f) { on_guest_clipboard_ = std::move(f); }
     void set_guest_clipboard(const std::string& text);
-    // The Windows drives in macOS at ~/Windows (WebDavServer's URL); mounted each time the runtime
-    // comes up, unmounted when switched off. Safe to call any time.
+    // The Windows shares in macOS at ~/Windows/<name> and /Volumes/<name> (WebDavServer's URL);
+    // mounted each time the runtime comes up, unmounted when switched off. Safe to call any time.
     void set_share(const std::string& url, bool on);
+    // The shares now served, to map a Windows path to its path in macOS (share_guest_path).
+    void set_share_list(std::function<std::vector<Share>()> shares) {
+        std::lock_guard<std::mutex> lk(share_mu_);
+        share_list_ = std::move(shares);
+    }
     void mount_share();
     // Reconnects the window watcher now (after the runtime resumes).
     void kick();
@@ -79,12 +207,14 @@ public:
     int64_t last_activity_ms() const noexcept { return last_activity_ms_.load(); }
     size_t window_count() const;
     std::string debug_json() const;   // runtime windows as the streamer sees them (diagnostics)
+    // Quits macOS did not confirm (L-117); the apps keep running. force_quit kills one of them
+    // on the user's explicit request; other pids are refused.
+    std::vector<QuitLedger::Entry> unconfirmed_quits();
+    bool force_quit(uint32_t pid, std::string& err);
     bool debug_dump_frame(uint32_t wid, const std::string& path);  // last presented frame, .bmp
     uint64_t frames_presented() const noexcept { return frames_.load(); }
 
     static constexpr uint64_t kIdBase = 1ull << 40;
-    // QEMU's VNC server for the runtime's screen (localhost only): -vnc 127.0.0.1:15
-    static constexpr uint16_t kVncPort = 5915;
     bool vnc_live() const noexcept { return vnc_live_.load(); }
 
 private:
@@ -103,11 +233,14 @@ private:
         uint64_t last_hash = 0;
         int64_t changed_ms = 0;   // last geometry change in the runtime
         int z = 0;                // stacking order in the runtime (higher = in front)
-        int min_x = 49, min_y = 26;   // macOS minimize ("yellow") button centre, client px
-        int zoom_x = 72, zoom_y = 26; // zoom ("green") button centre
+        // macOS minimize ("yellow") and zoom ("green") button centres, client px: the instance's
+        // profile values (geometry_, A2-5) until the window's frames show the buttons.
+        int min_x = 49, min_y = 26;
+        int zoom_x = 72, zoom_y = 26;
+        bool buttons_seen = false;   // its frames showed them; until then hit_caption takes both profile layouts
         bool created = false;
         int missing = 0;
-        bool menubar_child = false;   // a menu opened from WSM's menu bar: placed under it
+        bool menubar_child = false;   // a menu opened from Hermit's menu bar: placed under it
         bool toolbar_popup = false;   // a list or popover hanging from a window's toolbar (shown as a menu)
         int covered_rects = -1;   // diagnostics: rects masked in its last rendered frame          // consecutive window lists without it (activation blips)
     };
@@ -153,6 +286,11 @@ private:
     void sync_host_window(GuestWin& g);
     bool lookup(uint64_t host_id, GuestWin& out) const;
     bool focus_guest_window(const GuestWin& window, bool pointer_click = false, int x = 0, int y = 0);
+    std::vector<FocusBounds> focus_windows() const;
+    void request_raise(const std::string& bundle);
+    std::string held_press(const std::vector<std::string>& batches, size_t at,
+                           const std::function<bool(const std::string&)>& send);
+    std::string abs_events(int gx, int gy) const;
     void queue_events(const std::string& events_json, bool urgent = true);
 public:
     // Files dropped from File Explorer onto a Mac app's window open in that app. Files on a
@@ -175,6 +313,7 @@ private:
     compositor::RootlessCompositor& compositor_;
     std::string root_;
     std::string ppm_path_;
+    WindowGeometry geometry_;   // the running instance's macOS (L-313); guarded by mu_
 
     std::atomic<bool> running_{false};
     std::atomic<bool> watching_{false};
@@ -189,9 +328,15 @@ private:
     // Diagnostics (ms): last screendump's duration, and input -> first presented change.
     std::atomic<int64_t> diag_dump_ms_{0}, diag_lat_ms_{0}, diag_cycle_ms_{0};
     std::atomic<bool> diag_wait_{false};
+    std::atomic<uint64_t> diag_lat_samples_{0};   // P5 H1: input_to_frame_ms values stored so far
+    // P5 H1: frames presented per guest window (hermit-bench's launch and fps metrics). Its own
+    // mutex, taken alone or after mu_ (debug_json), never before it.
+    mutable std::mutex presented_mu_;
+    std::map<uint32_t, uint64_t> presented_;
 public:
     std::string latency_json() const {
-        return "{\"dump_ms\":" + std::to_string(diag_dump_ms_.load()) + ",\"input_to_frame_ms\":" + std::to_string(diag_lat_ms_.load()) + ",\"cycle_ms\":" + std::to_string(diag_cycle_ms_.load()) + "}";
+        return "{\"dump_ms\":" + std::to_string(diag_dump_ms_.load()) + ",\"input_to_frame_ms\":" + std::to_string(diag_lat_ms_.load()) + ",\"cycle_ms\":" + std::to_string(diag_cycle_ms_.load()) +
+               ",\"input_samples\":" + std::to_string(diag_lat_samples_.load()) + "}";
     }
 private:
     mutable std::atomic<int64_t> last_activity_ms_{0};
@@ -200,6 +345,9 @@ private:
     std::map<uint32_t, GuestWin> wins_;
     std::map<std::string, int64_t> pending_launches_;
     std::map<uint32_t, std::pair<int, int>> pid_offset_;  // host = runtime + offset
+    std::mutex drag_mu_;
+    SyntheticDrag drag_;        // the button drag_place holds; a user press releases and stops it (drag_mu_)
+    uint32_t moving_wid_ = 0;   // L-610: its Mac window is being dragged to the Windows place; the Windows window stays (mu_)
     uint64_t resize_window_ = 0;                          // edge drag in progress (mu_)
     int64_t resize_end_ms_ = 0;                           // last edge drag ended (mu_)
     // Windows sized the window itself (Snap, Maximize, the window menu; #154) or it went into
@@ -210,13 +358,14 @@ private:
         int x = 0, y = 0, w = 0, h = 0;      // target in runtime points
         bool has_host = false;               // Windows window origin to keep (points), else where it is now
         int host_x = 0, host_y = 0;
+        int grab_x = -1, grab_y = -1;        // L-610: move by a title-bar drag from this point of the window (no resize)
     };
     std::map<uint32_t, Place> place_req_;   // newest request per window (mu_)
     bool place_busy_ = false;              // (mu_)
     void request_place(const Place& p);
     void drag_place(const Place& p);
     struct SavedFrame { int x = 0, y = 0, w = 0, h = 0, host_x = 0, host_y = 0; };
-    std::map<uint32_t, SavedFrame> host_fullscreen_;   // windows in WSM fullscreen: frame before (mu_)
+    std::map<uint32_t, SavedFrame> host_fullscreen_;   // windows in Hermit fullscreen: frame before (mu_)
     void set_host_fullscreen(const GuestWin& g, bool on);
     // macOS' own full screen (green button, Control+Command+F) puts the app in a Space of its own:
     // the Dock and macOS' menu bar slide in over it and every other window disappears (#156).
@@ -225,6 +374,10 @@ private:
     void leave_native_fullscreen();
     std::pair<int, int> resize_anchor_{0, 0};
     std::map<uint32_t, int64_t> pid_empty_since_;         // app lost its last window at
+    std::map<uint32_t, std::string> quit_bundle_;         // bundle id of each pid in pid_empty_since_
+    std::mutex quit_mu_;
+    QuitLedger unconfirmed_quits_;                        // (quit_mu_)
+    void request_quit(uint32_t pid, const std::string& bundle);
     // When the user last asked an app to close a window (Windows close button, the red traffic
     // light, Command+W/Q). Only then does losing its last window quit the app: apps such as
     // Xcode close their welcome or progress window before the next one opens, and were killed
@@ -237,12 +390,12 @@ private:
     // clicks and typing turned into Control shortcuts.
     std::mutex held_mu_;
     std::map<std::string, uint32_t> held_keys_;
+    KeyMapper keys_;   // (held_mu_) [keyboard]: Windows keys to the Mac keys (KB-1)
     uint32_t held_buttons_ = 0;
     void release_held_input(bool all, const std::string& except_key = {}, int except_button = -1);
     std::atomic<bool> kick_watch_{false};
     std::atomic<int64_t> stack_changed_ms_{0};   // last change of which windows are where in the stack
     std::string stack_sig_;                       // (guarded by mu_)
-    std::string trim_report_;   // last output of the runtime profile script
     // Once, after setup: macOS is up and answering, so the installer is no longer needed.
     // Deletes its leftovers inside macOS and the installer images on Windows (~19 GB).
     void post_setup_cleanup();
@@ -250,6 +403,9 @@ private:
     // is started hidden, so opening it only has to show a window that already exists.
     void prewarm_apps();
     void fetch_system_icons();
+    // P5 W3 (L-20): returns when Hermit's own first-run work (job names it in the log) may start:
+    // a quiet guest and no user launch waiting, read every 15 s, or after 10 minutes.
+    void wait_for_quiet_guest(const char* job);
     // iOS Simulator devices without Liquid Glass blurs and background indexing (wsm-sim-tune.sh).
     void tune_simulators();
     std::atomic<int64_t> sim_tune_ms_{0};
@@ -258,9 +414,11 @@ private:
     std::string hidden_bundle_;        // started hidden by prewarm_apps; its windows stay
     int64_t hidden_until_ms_ = 0;      // off Windows until the user opens it (guarded by mu_)
     std::function<void(const std::string&)> on_guest_clipboard_;
-    std::mutex share_mu_;
+    mutable std::mutex share_mu_;
     std::string share_url_;
     bool share_on_ = false;
+    std::function<std::vector<Share>()> share_list_;
+    std::string guest_path_of_windows(const std::wstring& path) const;   // "" outside every share
     std::mutex clip_mu_;
     std::string last_clip_;
     std::mutex sh_mu_;
@@ -269,17 +427,25 @@ private:
     void* sh_out_ = nullptr;
     std::atomic<int64_t> last_raise_ms_{0};
     std::atomic<uint32_t> last_raise_pid_{0};
+    std::mutex raise_mu_;
+    RaiseQueue raise_q_;
     std::atomic<uint32_t> suppressed_buttons_{0};
     float wheel_remainder_ = 0; // host UI thread; retain precise touchpad deltas
+    float wheel_remainder_x_ = 0; // the same for horizontal scrolling (P6 N1)
+    std::atomic<bool> natural_scroll_{false};   // B-6 [input] scrollDirection; Settings sets it on another thread
     int screen_w_ = 1920, screen_h_ = 1080;               // runtime screen, points
 
     struct Frame { int w = 0, h = 0; std::vector<uint8_t> px; };
     std::mutex frame_mu_;
-    std::map<uint32_t, Frame> frames_by_win_;   // last presented pixels (BGRA) per window
+    std::map<uint32_t, Frame> last_frames_;   // last presented pixels (BGRA) per window; written by capture_loop only
 
     // VNC framebuffer (BGRX) and the area changed since the capture loop last looked.
     std::atomic<bool> vnc_live_{false};
-    uintptr_t vnc_sock_ = static_cast<uintptr_t>(~0ULL);
+    // The VNC socket and the watch ssh process are used by their loop and interrupted by stop()
+    // or kick() from other threads. handle_mu_ guards both: a loop clears its field under it
+    // before closing the handle, so another thread never acts on a closed (or reused) handle.
+    std::mutex handle_mu_;
+    std::atomic<uintptr_t> vnc_sock_{static_cast<uintptr_t>(~0ULL)};  // shut down by stop(); closed only by vnc_loop
     std::mutex fb_mu_;
     // Writes to the VNC socket come from two threads (update requests, input pokes).
     std::mutex vnc_write_mu_;
@@ -296,8 +462,17 @@ private:
     std::condition_variable in_cv_;
     std::deque<std::string> in_q_;
 
-    void* watch_proc_ = nullptr;  // HANDLE of the ssh process
+    std::atomic<void*> watch_proc_{nullptr};  // HANDLE of the watch ssh process (handle_mu_); terminated by kick() and stop()
+    // shortcut: detached helper threads capture this; the streamer lives until ExitProcess.
+    // Join the helpers if WindowStreamer ever gets a shorter lifetime.
     std::thread watch_thread_, capture_thread_, input_thread_, setup_thread_, menubar_thread_, dump_thread_;
 };
+
+// The guest commands mount_share() runs, in order: on mounts the share and adds the home links;
+// off unmounts. guest_setup_ok false: on gives no commands (L3). desk, docs and down are guest
+// paths ("" = no link). The /Volumes/<share> links are hermit-guest-setup.sh's, run before these
+// (deploy_guest_setup, GL2: the proxy is set first).
+std::vector<std::string> share_mount_commands(bool on, bool guest_setup_ok, const std::string& url, const std::string& desk,
+                                              const std::string& docs, const std::string& down);
 
 } // namespace wsm::runtime

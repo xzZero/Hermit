@@ -11,7 +11,13 @@ int main() {
     const auto root = base / "app", target = base / "data with spaces";
     fs::create_directories(root);
     std::string error;
-    if (!wsm::runtime::select_runtime_storage(root, target, error)) {
+    // The product's free-space check still fires: no real drive has this much free.
+    const auto small_root = base / "small-drive-app";
+    if (wsm::runtime::select_runtime_storage(small_root, base / "small-drive", error, UINTMAX_MAX) ||
+        error != "The selected drive needs about 59.7 GB of free space." ||
+        fs::exists(small_root / "runtime/config/storage-path.txt")) { std::cerr << error << '\n'; return 15; }
+    // Other checks run with no free-space minimum, so the build drive's free space does not matter.
+    if (!wsm::runtime::select_runtime_storage(root, target, error, 0)) {
         std::cerr << error << '\n'; return 1;
     }
     const auto vms = root / "runtime/reims-ctl/vms";
@@ -31,7 +37,7 @@ int main() {
     // Exercise a genuinely different volume, rather than only two folders on the same drive.
     for (auto drive : {"D:\\", "E:\\"}) {
         std::error_code ec;
-        if (!fs::exists(drive, ec) || fs::space(drive, ec).available < 59700000000ull || ec || fs::path(drive).root_name() == parent.root_name()) continue;
+        if (!fs::exists(drive, ec) || fs::space(drive, ec).available < wsm::runtime::kRuntimeStorageMinFreeBytes || ec || fs::path(drive).root_name() == parent.root_name()) continue;
         const auto external = fs::path(drive) / ("WSM-Storage-Test-" + std::to_string(GetCurrentProcessId()));
         if (fs::exists(external)) return 10;
         const auto cross_root = base / "cross-volume";

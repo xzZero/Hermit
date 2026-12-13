@@ -1,12 +1,11 @@
 # Getting help
 
-Search [existing issues](https://github.com/mxhm11cr/WSM/issues) first. Add details
+Search [existing issues](https://github.com/xzZero/Hermit/issues) first. Add details
 to a matching report instead of opening duplicates. Use the setup, runtime/app
 or feature-request form that fits the problem.
 
-For informal questions, community help and testing feedback, join the
-[WSM Discord server](https://discord.gg/xYSAg4SfAJ). Use GitHub issue forms for
-reproducible bugs so diagnostics and investigation remain in one place. Report
+Report bugs, questions and testing feedback through GitHub issues, using the
+issue forms, so diagnostics and investigation remain in one place. Report
 security vulnerabilities through the private channel in SECURITY.md.
 
 ## Setup diagnostics
@@ -26,7 +25,7 @@ before restarting or retrying where possible.
 ## WSM or Mac app problems
 
 Use WSM Settings → **Save diagnostic report** (or the diagnostic export offered
-by setup). Attach the generated `WSM-diagnostics-*.txt` report and relevant
+by setup). Attach the generated `Hermit-diagnostics-*.txt` report and relevant
 accompanying image files. The report is usually saved to the Windows Desktop;
 follow the actual saved path shown by WSM. Include the app/version, exact
 reproduction steps, expected/actual behavior and relevant scaling/device details.

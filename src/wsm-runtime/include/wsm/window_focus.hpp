@@ -1,26 +1,99 @@
 #pragma once
 #include <algorithm>
+#include <cstdint>
+#include <functional>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
 namespace wsm::runtime {
-struct FocusBounds { int x, y, w, h, z; };
+struct FocusBounds { int x, y, w, h, z; uint32_t pid = 0; };   // pid: normal app windows (layer 0) only, 0 for panels, menus and popups
+// L-608: macOS's front app owns the topmost app window (no app windows: nothing to raise).
+inline bool app_in_front(uint32_t pid, const std::vector<FocusBounds>& windows) {
+    const FocusBounds* top = nullptr;
+    for (const auto& w : windows) if (w.pid && (!top || w.z > top->z)) top = &w;
+    return !top || top->pid == pid;
+}
+// L-608 v2: a press on a window whose app is behind in macOS is held until macOS shows that app
+// in front (Deliver). On give_up (timeout or a newer press on another app) it is sent anyway, as
+// 0.2.0 sent every press: input is never dropped, so a slow raise is never worse than 0.2.0.
+enum class HeldClick { Wait, Deliver };
+inline HeldClick held_click(uint32_t pid, const std::vector<FocusBounds>& windows, bool give_up) {
+    return give_up || app_in_front(pid, windows) ? HeldClick::Deliver : HeldClick::Wait;
+}
+// One guest raise (`open -b`) at a time, newest target wins: a request made while one runs
+// replaces any older waiting one, so the last app asked for is the last one raised. The caller
+// holds a lock; request() true means start a worker, which calls next() until it is empty.
+struct RaiseQueue {
+    std::string pending;
+    bool busy = false;
+    bool request(std::string bundle) {
+        pending = std::move(bundle);
+        if (busy) return false;
+        return busy = true;
+    }
+    std::optional<std::string> next() {
+        if (pending.empty()) { busy = false; return std::nullopt; }
+        return std::exchange(pending, {});
+    }
+};
 inline bool guest_point_covered(int x, int y, int z, const std::vector<FocusBounds>& windows) {
     for (const auto& w : windows)
         if (w.z > z && x >= w.x && y >= w.y && x < w.x + w.w && y < w.y + w.h) return true;
     return false;
 }
+// accept: also required of the point (L-604: plain title bar, not a control on it).
 inline std::optional<std::pair<int,int>> visible_title_point(const FocusBounds& w,
-    const std::vector<FocusBounds>& windows, int screen_w, int screen_h) {
+    const std::vector<FocusBounds>& windows, int screen_w, int screen_h,
+    const std::function<bool(int, int)>& accept = {}) {
     const int y = w.y + 8;
     if (w.h < 24 || y < 0 || y >= screen_h) return {};
-    const auto usable = [&](int x) { return x >= 0 && x < screen_w && !guest_point_covered(x, y, w.z, windows); };
+    // 8 points clear of any window above: macOS's resize band reaches past a window's frame, and a
+    // click 1 point beside TextEdit's edge activated TextEdit (gate 7 T2, Tahoe).
+    const auto clear = [&](int px, int py) { return !guest_point_covered(px, py, w.z, windows); };
+    const auto usable = [&](int x) {
+        return x >= 0 && x < screen_w && clear(x, y) && clear(x - 8, y) && clear(x + 8, y) && clear(x, y + 6) &&
+               (!accept || accept(x, y));
+    };
     const int center = w.x + w.w / 2;
     if (usable(center)) return std::pair{center,y};
-    // Avoid the traffic lights and the outer rounded edge.
-    for (int x = w.x + std::min(110, w.w / 2); x < w.x + w.w - 28; x += 16)
+    // Avoid the traffic lights and the outer rounded edge (at 8 points down, Tahoe's 24-point
+    // corner lies 6 points in). L-604: a cascade on Tahoe left only the last 28 points visible.
+    for (int x = w.x + std::min(110, w.w / 2); x < w.x + w.w - 12; x += 8)
         if (usable(x)) return std::pair{x,y};
     return {};
+}
+// A held press (L-608) still covered in macOS when it is sent would operate the covering window:
+// the window is raised by its visible title first (as focus_guest_window), else the press is
+// dropped (0.2.0 consumed such a click too).
+struct CoveredPress { bool deliver = true; std::optional<std::pair<int, int>> title; };
+inline CoveredPress covered_press_plan(const FocusBounds& w, int x, int y, const std::vector<FocusBounds>& windows,
+                                       int screen_w, int screen_h, const std::function<bool(int, int)>& accept = {}) {
+    if (!guest_point_covered(x, y, w.z, windows)) return {};
+    if (auto t = visible_title_point(w, windows, screen_w, screen_h, accept)) return {true, t};
+    return {false, std::nullopt};
+}
+// Gate 7 H1: the title click that raises a covered window goes as two commands, press then
+// release (each its own HID sync), never in one with the real press: QEMU syncs HID state once
+// per command, so a press and release in one collapse and the window was not raised.
+inline std::vector<std::string> title_click_batches(const std::string& abs) {
+    const std::string b = "{\"type\":\"btn\",\"data\":{\"down\":";
+    return {abs + "," + b + "true,\"button\":\"left\"}}", b + "false,\"button\":\"left\"}}"};
+}
+// A button the runtime holds down for its own drag (drag_place). A user press meanwhile releases
+// it first and stops the drag; start/step/finish/user_press say what the caller sends (mu held).
+struct SyntheticDrag {
+    bool down = false, aborted = false;
+    bool start() { if (aborted) return false; down = true; return true; }   // true: send the press
+    bool step() const { return down && !aborted; }                         // true: send this move
+    bool finish() { const bool d = down; down = false; return d; }        // true: send the release
+    bool user_press() { aborted = true; return finish(); }                 // true: release before the user's press
+};
+// L-610: where the Mac window goes after its Windows window was moved to hx,hy: the same place,
+// kept on the guest screen below the menu bar (top). A Windows window on another monitor keeps
+// the difference in the app's offset.
+inline std::pair<int, int> follow_host_move(int hx, int hy, int w, int h, int screen_w, int screen_h, int top) {
+    return {std::clamp(hx, 0, std::max(0, screen_w - w)), std::clamp(hy, top, std::max(top, screen_h - h))};
 }
 }

@@ -1,3 +1,9 @@
+Hermit — Windows Subsystem for macOS, a fork of WSM
+Copyright 2026 Hermit contributors
+https://github.com/xzZero/Hermit
+
+Hermit is a modified version of WSM. The original work is:
+
 WSM — Windows Subsystem for macOS
 Copyright 2026 mxhm11cr and WSM contributors
 https://github.com/mxhm11cr/WSM
@@ -10,9 +16,10 @@ that license. This notice does not replace the license terms.
 Third-party code and bundled components retain their own licenses and
 copyright holders. See THIRD_PARTY_NOTICES.md and LICENSES/third-party/.
 In particular, this license does not relicense QEMU, reims-vgpu,
-metal2vulkan, maclator, rebar, Microsoft WebView2 or their dependencies.
+metal2vulkan, Microsoft WebView2 or their dependencies.
 
 macOS, application interfaces shown in screenshots/videos, trademarks and
 community-contributed media are not licensed as WSM source code by this
-notice. Their respective owners retain their rights. WSM is independent
-of Apple and Microsoft; attribution does not imply endorsement.
+notice. Their respective owners retain their rights. Hermit is independent
+of Apple, Microsoft and the WSM project; attribution does not imply
+endorsement.

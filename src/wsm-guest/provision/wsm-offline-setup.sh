@@ -45,6 +45,13 @@ if ! dscl -f "$DS" localonly -read "/Local/Target/Users/$U" >/dev/null 2>&1; the
     dscl -f "$DS" localonly -passwd "/Local/Target/Users/$U" "$PW"
     dscl -f "$DS" localonly -append "/Local/Target/Groups/admin" GroupMembership "$U"
     dscl -f "$DS" localonly -append "/Local/Target/Groups/com.apple.access_ssh" GroupMembership "$U" 2>/dev/null || true
+elif [ -e "$P/password-new" ] && [ -s "$D/private/etc/kcpassword" ]; then
+    # L-320: Hermit made a new password, but the account already has one (an imported disk keeps
+    # its source's). dscl here cannot change it without the old one (it asks on the terminal), and
+    # the login keychain is locked with it: the account keeps its password and kcpassword, and
+    # Hermit reads that password back after the first sign-in.
+    KEEP_KC=1
+    log "account exists: its password and automatic login are kept"
 fi
 H="$D/Users/$U"
 mkdir -p "$H/.ssh" "$H/Library/Preferences" "$H/Library/LaunchAgents"
@@ -144,8 +151,10 @@ touch "$H/.skipbuddy"
 log "setup assistant skip keys written"
 
 # 3. Automatic login (kcpassword holds the password, obfuscated as macOS expects).
-cp "$P/kcpassword" "$D/private/etc/kcpassword" 2>/dev/null || cp "$P/kcpassword" "$D/private/var/db/kcpassword"
-chmod 600 "$D/private/etc/kcpassword" 2>/dev/null || true
+if [ -z "${KEEP_KC-}" ]; then
+    cp "$P/kcpassword" "$D/private/etc/kcpassword" 2>/dev/null || cp "$P/kcpassword" "$D/private/var/db/kcpassword"
+    chmod 600 "$D/private/etc/kcpassword" 2>/dev/null || true
+fi
 defaults write "$D/Library/Preferences/com.apple.loginwindow" autoLoginUser "$U"
 defaults write "$D/Library/Preferences/com.apple.loginwindow" DisableScreenLock -bool true
 log "auto login on"

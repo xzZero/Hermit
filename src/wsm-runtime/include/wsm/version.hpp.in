@@ -1,0 +1,6 @@
+#pragma once
+// Generated from version.hpp.in by CMake: WSM_VERSION_LABEL, project(Hermit VERSION ...) or the
+// release tag version that packaging\release-local.ps1 passes, as the installer shows it.
+namespace wsm {
+inline constexpr const char* kWsmVersion = "@WSM_VERSION_LABEL@";
+}

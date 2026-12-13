@@ -1,5 +1,8 @@
 #pragma once
 #include <windows.h>
+#include "wsm/vm_paths.hpp"
+#include "wsm/paths.hpp"
+#include "wsm/product.hpp"
 #include <aclapi.h>
 #include <cstdint>
 #include <filesystem>
@@ -61,10 +64,12 @@ inline bool same_key_contents(const std::filesystem::path& a, const std::filesys
 }
 
 // The guest key remains in its install. If that drive cannot enforce ACLs, use a
-// protected per-install copy on the Windows profile drive, never one shared by installs.
-inline std::string ssh_private_key_path_impl(const std::string& root, bool force_profile_copy) {
+// protected per-install copy on the Windows profile drive, never one shared by installs, and one
+// per instance (L-317: the ssh entries of several instances use their keys side by side).
+inline std::string ssh_private_key_path_impl(const VmPaths& vm, bool force_profile_copy) {
     namespace fs = std::filesystem;
-    const fs::path key = fs::path(root) / "runtime" / "config" / "guest" / "id_ed25519";
+    const std::string root = vm.root.string();
+    const fs::path key = vm.guest_dir() / "id_ed25519";
     std::error_code ec;
     if (!fs::is_regular_file(key, ec)) return {};
     if (!force_profile_copy && restrict_to_current_account(key)) return key.string();
@@ -72,10 +77,9 @@ inline std::string ssh_private_key_path_impl(const std::string& root, bool force
     const DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", local, MAX_PATH);
     if (!n || n >= MAX_PATH) return {};
     // Stable FNV-1a identity, rather than the same filename for unrelated WSM roots.
-    uint64_t h = 14695981039346656037ull;
-    for (unsigned char c : fs::path(root).lexically_normal().string()) { h ^= c; h *= 1099511628211ull; }
-    std::ostringstream id; id << std::hex << std::setw(16) << std::setfill('0') << h;
-    const fs::path dir = fs::path(local) / "WSM" / "ssh" / id.str();
+    std::ostringstream id; id << std::hex << std::setw(16) << std::setfill('0') << wsm::core::root_id(root);
+    if (!vm.is_default()) id << "-" << vm.name;   // the default instance keeps its P1 place
+    const fs::path dir = wsm::core::data_dir_in(local) / "ssh" / id.str();
     fs::create_directories(dir, ec);
     if (ec || !restrict_to_current_account(dir, true)) return {};
     const fs::path copy = dir / "id_ed25519";
@@ -87,6 +91,10 @@ inline std::string ssh_private_key_path_impl(const std::string& root, bool force
     if (!safe) { DeleteFileW(temp.c_str()); return {}; }
     return restrict_to_current_account(copy) ? copy.string() : std::string{};
 }
+inline std::string ssh_private_key_path_impl(const std::string& root, bool force_profile_copy) {
+    return ssh_private_key_path_impl(active_vm(root), force_profile_copy);
+}
+inline std::string ssh_private_key_path(const VmPaths& vm) { return ssh_private_key_path_impl(vm, false); }
 inline std::string ssh_private_key_path(const std::string& root) {
     return ssh_private_key_path_impl(root, false);
 }

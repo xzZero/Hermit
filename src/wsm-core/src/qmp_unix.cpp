@@ -1,4 +1,5 @@
 #include "wsm/qmp_unix.hpp"
+#include "wsm/product.hpp"
 #include "wsm/paths.hpp"
 
 #include <winsock2.h>
@@ -179,11 +180,11 @@ std::string build_input_key_event_cmd(const std::vector<std::pair<std::string, b
 
 QmpUnixClient::QmpUnixClient(std::string socket_path) : socket_path_(std::move(socket_path)) {
     if (socket_path_.empty()) {
-        // WSM_QMP_SOCKET (dev aid): drive another VM, e.g. a test copy, with the same tools.
+        // HERMIT_QMP_SOCKET (dev aid): drive another VM, e.g. a test copy, with the same tools.
         char env[MAX_PATH] = {};
-        DWORD n = GetEnvironmentVariableA("WSM_QMP_SOCKET", env, MAX_PATH);
+        DWORD n = GetEnvironmentVariableA("HERMIT_QMP_SOCKET", env, MAX_PATH);
         socket_path_ = (n > 0 && n < MAX_PATH) ? std::string(env, n)
-                                               : resolve_wsm_root() + "\\runtime\\reims-ctl\\vms\\wsm-default\\qmp.sock";
+                                               : resolve_wsm_root() + "\\runtime\\reims-ctl\\vms\\" + std::string(wsm::product::kVmName) + "\\qmp.sock";
     }
 }
 

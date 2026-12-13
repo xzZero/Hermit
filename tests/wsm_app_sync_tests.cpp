@@ -1,4 +1,6 @@
 #include "wsm/app_registry.hpp"
+#include "wsm/shell_integration.hpp"
+#include "wsm/product.hpp"
 #include "wsm/guest_app_path.hpp"
 #include "wsm/runtime_password.hpp"
 #include "wsm/setup_assistant.hpp"
@@ -21,6 +23,9 @@
 #include "wsm/updater.hpp"
 #include "wsm/ssh_port.hpp"
 #include <windows.h>
+#include <shlobj.h>
+#include <utility>
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -56,6 +61,84 @@ int main() {
     CHECK(!visible_title_point(focus_target, {{0,0,1920,1080,1}},1920,1080));
     const auto exposed = visible_title_point(focus_target, {{300,100,200,400,1}},1920,1080);
     CHECK(exposed && !guest_point_covered(exposed->first, exposed->second,0,{{300,100,200,400,1}}));
+    // L-604: Close raises a covered window by a title spot that is also plain bar (accept, from
+    // hit_caption): a spot it refuses is skipped, and none at all means no point.
+    const auto plain = visible_title_point(focus_target, {}, 1920, 1080, [](int x, int) { return x != 350; });
+    CHECK(plain && plain->first != 350 && plain->second == 108);
+    CHECK(!visible_title_point(focus_target, {}, 1920, 1080, [](int, int) { return false; }));
+    // L-604 Tahoe T2: a cascade left only the title bar's last 28 points visible (x 575-600).
+    CHECK(visible_title_point(focus_target, {{0,0,575,600,1}}, 1920, 1080));
+    // Gate 7 T2 (Tahoe): a title click 1 point beside another window's edge hit that window's
+    // resize band (macOS's band reaches outside the frame) and activated it: keep 8 points away.
+    const auto beside = visible_title_point(focus_target, {{0,0,350,600,1}}, 1920, 1080);
+    CHECK(beside && beside->first >= 358);
+    // L-610: after a move on Windows the Mac window goes to the same place, kept on the guest
+    // screen below the menu bar (25 here).
+    CHECK((follow_host_move(300, 200, 585, 371, 1920, 1080, 25) == std::pair<int,int>{300, 200}));
+    CHECK((follow_host_move(-2500, -40, 585, 371, 1920, 1080, 25) == std::pair<int,int>{0, 25}));
+    CHECK((follow_host_move(1800, 1000, 585, 371, 1920, 1080, 25) == std::pair<int,int>{1335, 709}));
+    CHECK((follow_host_move(10, 10, 2000, 1200, 1920, 1080, 25) == std::pair<int,int>{0, 25}));
+    {
+        // Review 1/2: a held press still covered in macOS when it is sent (its app came to the
+        // front, or the 1 s wait ran out) goes to the covering window. Terminal T2 (z 1) under
+        // T1 (z 2) of the same app: T2's title strip is visible, so T2 is raised by it first.
+        const FocusBounds t2{130, 80, 500, 400, 1, 5};
+        const std::vector<FocusBounds> stack{{100, 100, 500, 400, 2, 5}, t2};
+        const CoveredPress uncovered = covered_press_plan(t2, 615, 300, stack, 1920, 1080);
+        CHECK(uncovered.deliver && !uncovered.title);
+        const CoveredPress under = covered_press_plan(t2, 300, 300, stack, 1920, 1080);
+        CHECK(under.deliver && under.title && !guest_point_covered(under.title->first, under.title->second, 1, stack));
+        // Exactly under another window (Tahoe restored them so): nothing to click, dropped.
+        const FocusBounds same{100, 100, 500, 400, 1, 5};
+        CHECK(!covered_press_plan(same, 300, 300, {{100, 100, 500, 400, 2, 7}, same}, 1920, 1080).deliver);
+        // Gate 7 H1: the title spot must be plain bar (hit_caption), as for Close; none: dropped.
+        CHECK(!covered_press_plan(t2, 300, 300, stack, 1920, 1080, [](int, int) { return false; }).deliver);
+        // and the title click goes as its own press and release, never in one command with the
+        // real press (QEMU syncs HID once per command: a press and release in one collapse).
+        const auto title = title_click_batches("{\"abs\":1}");
+        CHECK(title.size() == 2);
+        CHECK(title[0].find("\"down\":true") != std::string::npos && title[0].find("\"down\":false") == std::string::npos);
+        CHECK(title[1].find("\"down\":false") != std::string::npos && title[1].find("\"down\":true") == std::string::npos);
+    }
+    {
+        // Review 3: a user press during a runtime drag (L-610 move, drag_place) releases that drag
+        // first and stops it, so the press is not taken as part of the drag.
+        SyntheticDrag d;
+        CHECK(d.start() && d.step());
+        CHECK(d.user_press());          // the caller sends the release before the user's press
+        CHECK(!d.step() && !d.finish());   // no more moves, no second release
+        CHECK(!d.start());              // and no new press in this place
+        SyntheticDrag idle;
+        CHECK(!idle.user_press());      // nothing held: nothing to release
+        CHECK(!idle.start());           // but the rest of that place is skipped
+        SyntheticDrag fresh;
+        CHECK(fresh.start() && fresh.finish() && !fresh.finish());
+    }
+    // L-608: after Command+Tab in macOS, Calculator (pid 7) owns the top app window while the
+    // click is on Terminal (pid 5); a menu or popup (pid 0) above it does not count.
+    CHECK(!app_in_front(5, {{0,0,10,10,1,5}, {50,50,10,10,2,7}, {0,0,5,5,3,0}}));
+    CHECK(app_in_front(7, {{0,0,10,10,1,5}, {50,50,10,10,2,7}, {0,0,5,5,3,0}}));
+    CHECK(app_in_front(5, {{0,0,10,10,1,5}}));
+    CHECK(app_in_front(5, {}));
+    {
+        // L-608 v2: a press on a window whose app is behind waits until macOS shows that app in
+        // front, at most until a timeout. TextEdit (7) covers Terminal (5) at (5,5) first.
+        const std::vector<FocusBounds> before{{0,0,10,10,1,5}, {0,0,8,8,2,7}}, after{{0,0,8,8,1,7}, {0,0,10,10,2,5}};
+        CHECK(held_click(5, before, false) == HeldClick::Wait);      // Terminal still behind: wait
+        CHECK(held_click(5, before, true) == HeldClick::Deliver);    // timeout: never drop, send as 0.2.0 did
+        CHECK(held_click(5, after, false) == HeldClick::Deliver);    // Terminal in front: send
+        CHECK(held_click(5, {{0,0,10,10,1,5}, {0,0,10,10,2,0}}, false) == HeldClick::Deliver);   // a menu does not count
+        // One raise channel, newest target wins: B replaces A while A waits; nothing runs twice.
+        RaiseQueue q;
+        CHECK(q.request("A"));                 // starts the worker
+        CHECK(q.next() == std::optional<std::string>("A"));
+        CHECK(!q.request("B") && !q.request("C"));   // the worker is busy with A: C replaces B
+        CHECK(q.next() == std::optional<std::string>("C"));
+        CHECK(!q.next() && q.request("D"));    // idle again: the next request starts a worker
+        // A held press keeps its place: the pointer move before it is sent first, the ones after follow it.
+        CHECK((synchronized_input_batches({"Mbefore", "H5 1 2\tpress", "Mafter", "Eleft-up"}) ==
+               std::vector<std::string>{"before", "H5 1 2\tpress", "after,left-up"}));
+    }
     CHECK(gui_open_command("com.apple.Safari").find("asuser") != std::string::npos);
     CHECK(gui_open_command("/Applications/Alice's App.app").find("'\\''") != std::string::npos);
     const auto clicks = synchronized_input_batches({"Mold-position", "Mclick-position", "Eleft-down", "Eleft-up", "Eright-down", "Eright-up"});
@@ -66,6 +149,27 @@ int main() {
     CHECK(compare_versions("0.10.0", "0.9.9") == 1 && compare_versions("0.2", "0.2.1") == -1);
     CHECK(compare_versions("0.3.0-beta", "0.3.0") == 0);
     CHECK(pick_free_ssh_port(0) > 0);
+    {   // L-214: a service listening on [::1]:p only makes p busy too (skipped without IPv6 loopback).
+        WSADATA wsa{};
+        WSAStartup(MAKEWORD(2, 2), &wsa);
+        SOCKET v6 = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+        DWORD v6only = 1;
+        if (v6 != INVALID_SOCKET) setsockopt(v6, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<const char*>(&v6only), sizeof(v6only));
+        sockaddr_in6 a{};
+        a.sin6_family = AF_INET6;
+        a.sin6_addr = in6addr_loopback;
+        int len = sizeof(a);
+        if (v6 != INVALID_SOCKET && bind(v6, reinterpret_cast<sockaddr*>(&a), sizeof(a)) == 0 && listen(v6, 1) == 0 &&
+            getsockname(v6, reinterpret_cast<sockaddr*>(&a), &len) == 0) {
+            const bool busy = !tcp_port_free(ntohs(a.sin6_port));
+            closesocket(v6);
+            CHECK(busy);
+        } else {
+            std::cout << "IPv6 loopback unavailable: L-214 check skipped\n";
+            if (v6 != INVALID_SOCKET) closesocket(v6);
+        }
+        WSACleanup();
+    }
     {
         const std::string up = "{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"wheel-up\"}},{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"wheel-up\"}}";
         const std::string down = "{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"wheel-down\"}},{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"wheel-down\"}}";
@@ -81,11 +185,60 @@ int main() {
         CHECK(InputCadence::interval(up) == 4);
         wc.delivered(up, 1000);
         CHECK(wc.wait_ms(up, 1001) == 3);
+        // L-601: Shift + wheel crosses devices; each waits for the other so macOS sees them in order.
+        const std::string shift = "{\"type\":\"key\",\"data\":{\"down\":true,\"key\":{\"type\":\"qcode\",\"data\":\"shift\"}}}";
+        CHECK(wc.wait_ms(shift, 1001) == 3);
+        wc.delivered(shift, 1004);
+        CHECK(wc.wait_ms(up, 1005) == 1);
     }
     CHECK(input_key_code("{\"key\":{\"type\":\"qcode\",\"data\":\"a\"}}") == "a");
     CHECK(input_key_code("{\"type\":\"btn\"}").empty());
     CHECK(is_guest_app_path("/System/Library/CoreServices/Finder.app"));
     CHECK(!is_guest_app_path("/System/Library/CoreServices/../Other.app"));
+    // Review 4: a release QEMU did not take (3 tries) is sent again later, or the key or button
+    // stays down in macOS (L-601's own Shift around a sideways scroll). Presses are not.
+    // Uninstall gives .dmg/.pkg/.app back to the app that had them (another app's ProgId).
+    CHECK(previous_file_type_owner("Other.DiskImage", "Hermit.MacDiskImage", "") == "Other.DiskImage");
+    CHECK(previous_file_type_owner("Hermit.MacDiskImage", "Hermit.MacDiskImage", "Other.DiskImage") == "Other.DiskImage");
+    CHECK(previous_file_type_owner("", "Hermit.MacDiskImage", "") == "");
+    CHECK(previous_file_type_owner("Other.Dmg", "Hermit.MacDiskImage", "Other.DiskImage") == "Other.Dmg");
+    CHECK(lost_release_retry("{\"type\":\"key\",\"data\":{\"down\":false,\"key\":{\"type\":\"qcode\",\"data\":\"shift\"}}}"));
+    CHECK(lost_release_retry("{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"left\"}}"));
+    CHECK(!lost_release_retry("{\"type\":\"key\",\"data\":{\"down\":true,\"key\":{\"type\":\"qcode\",\"data\":\"a\"}}}"));
+    CHECK(!lost_release_retry("{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"wheel-up\"}},{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"wheel-up\"}}"));
+    // Gate 7 L1: the long retries of releases share one budget per drain (10 s), then 2 tries
+    // as for everything else, so a hung QEMU cannot stall all input for minutes.
+    const std::string shift_up = "{\"type\":\"key\",\"data\":{\"down\":false,\"key\":{\"type\":\"qcode\",\"data\":\"shift\"}}}";
+    CHECK(release_retries(shift_up, 1000, 11000) == 12);
+    CHECK(release_retries("{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"left\"}}", 1000, 11000) == 2);
+    // 0.2.1 re-review Low 2: the whole drain stalls at most 10 s, first attempts included: once
+    // its time is spent nothing is retried, and each attempt waits at most what is left (3 s cap).
+    CHECK(kInputDrainBudgetMs == 10000);
+    CHECK(release_retries(shift_up, 11000, 11000) == 0);
+    CHECK(release_retries("{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"left\"}}", 11000, 11000) == 0);
+    CHECK(input_attempt_ms(1000, 11000) == 3000);
+    CHECK(input_attempt_ms(9500, 11000) == 1500);
+    CHECK(input_attempt_ms(11000, 11000) == 0 && input_attempt_ms(12000, 11000) == 0);
+    // 0.2.1 re-review Low 1: a release QEMU never took is kept, not dropped, and sent first in the
+    // next drain; a newer release of the same key or button replaces it; presses are not kept.
+    {
+        const std::string cmd_up = "{\"type\":\"key\",\"data\":{\"down\":false,\"key\":{\"type\":\"qcode\",\"data\":\"meta_l\"}}}";
+        const std::string left_up = "{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"left\"}}";
+        const std::string right_up = "{\"type\":\"btn\",\"data\":{\"down\":false,\"button\":\"right\"}}";
+        PendingReleases pending;
+        CHECK(pending.empty());
+        pending.keep(cmd_up);
+        pending.keep(left_up);
+        pending.keep(cmd_up);                              // the same key again: still one, now last
+        pending.keep(right_up);                            // another button is its own release
+        pending.keep("{\"type\":\"key\",\"data\":{\"down\":true,\"key\":{\"type\":\"qcode\",\"data\":\"a\"}}}");   // a press: not kept
+        const auto focus_lost = released_input_events({"meta_l"});   // the many releases sent on focus loss
+        pending.keep(focus_lost);
+        pending.keep(focus_lost);
+        const auto out = pending.take();
+        CHECK((out == std::vector<std::string>{left_up, cmd_up, right_up, focus_lost}));
+        CHECK(pending.empty() && pending.take().empty());
+    }
     InputCadence cadence;
     const std::string key_a = "{\"key\":{\"type\":\"qcode\",\"data\":\"a\"}}";
     CHECK(cadence.wait_ms(key_a, 100) == 0);
@@ -115,12 +268,15 @@ int main() {
     CHECK(!account_recovery_due(29)); CHECK(account_recovery_due(30));
     CHECK(!window_watcher_timed_out(119999, false)); CHECK(window_watcher_timed_out(120000, false));
     CHECK(!window_watcher_timed_out(14999, true)); CHECK(window_watcher_timed_out(15000, true));
-    CHECK(!runtime_idle_ready(true, false, 0, false, 900000)); // SSH/old session alone is not an idle desktop.
-    CHECK(!runtime_idle_ready(false, true, 0, false, 900000));
-    CHECK(!runtime_idle_ready(true, true, 1, false, 900000));
-    CHECK(!runtime_idle_ready(true, true, 0, true, 900000));
-    CHECK(!runtime_idle_ready(true, true, 0, false, 180000));
-    CHECK(runtime_idle_ready(true, true, 0, false, 180001));
+    CHECK(!runtime_idle_ready(true, false, 0, false, 900000, 900000)); // SSH/old session alone is not an idle desktop.
+    CHECK(!runtime_idle_ready(false, true, 0, false, 900000, 900000));
+    CHECK(!runtime_idle_ready(true, true, 1, false, 900000, 900000));
+    CHECK(!runtime_idle_ready(true, true, 0, true, 900000, 900000));
+    CHECK(!runtime_idle_ready(true, true, 0, false, 180000, 900000));
+    CHECK(runtime_idle_ready(true, true, 0, false, 180001, 900000));
+    CHECK(!runtime_idle_ready(true, true, 0, false, 200000, 30000));   // a hermit session sent a keep-alive 30 s ago
+    CHECK(runtime_idle_ready(true, true, 0, false, 200000, 100000));   // none for 100 s: a crashed CLI no longer holds it
+    CHECK(!runtime_idle_ready(true, true, 0, false, 200000, 89999));
     CHECK(!compact_requested("after setup\n"));
     CHECK(compact_requested("asked\n"));
     CHECK(!maintenance_can_shutdown(3, 4, true, 0, false)); // A launch during maintenance cancels shutdown.
@@ -132,6 +288,15 @@ int main() {
     CHECK(!legacy_install_needs_resume(legacy_launch + "[failed] The macOS installer reported an error before first boot.\n"));
     CHECK(!legacy_install_needs_resume(legacy_launch + "[first_boot] Setting up macOS\n"));
     CHECK(!legacy_install_needs_resume(legacy_launch + "[downloading] Downloading macOS\n"));
+    // L-19: the 2026-12-07 log, failed at first boot: the retry must keep the installed disk.
+    const std::string installed_log = "21:11:13 [copying] Copying the installer\n21:15:41 [installing] Installing macOS\n"
+        "22:27:58 [first_boot] Setting up macOS for Hermit\n22:54:05 [failed] Hermit couldn't start macOS's recovery system\n"
+        "22:54:25 [preparing] Checking this PC\n22:54:26 [booting] Starting the macOS installer\n";
+    CHECK(legacy_install_complete(installed_log));
+    CHECK(!legacy_install_complete(installed_log + "23:00:00 [disk] Preparing the disk\n"));
+    CHECK(!legacy_install_complete(installed_log + "23:00:00 [downloading] Downloading macOS\n"));
+    CHECK(!legacy_install_complete("21:15:41 [installing] Installing macOS\n"));
+    CHECK(!legacy_install_complete(""));
     CHECK(recovery_script_cksum("123456789") == 930766865u);
     CHECK(recovery_script_cksum("") == 4294967295u);
     const auto transfer = recovery_script_transfer(std::string(6000, 'x'), "/tmp/test-script.sh");
@@ -352,6 +517,42 @@ int main() {
         for (int y = 216; y < 816; ++y) for (int x = 509; x < 1309; ++x)
             for (int c = 0; c < 3; ++c) fake_white_card[(static_cast<size_t>(y) * 1818 + x) * 3 + c] = 255;
         CHECK(recognize_setup_assistant(fake_white_card.data(), 1818, 1033).step == SetupAssistantStep::Unknown);
+
+        // L-19: keys for Recovery go only to Recovery, never to Setup Assistant (Esc there starts
+        // the VoiceOver tutorial) or a screen still booting.
+        const auto recovery = load_screen("recovery_tahoe.ppm");
+        CHECK(recovery_screen_visible(recovery.data(), 160, 90));
+        CHECK(recognize_setup_assistant(recovery.data(), 160, 90).step == SetupAssistantStep::Unknown);
+        CHECK(!setup_assistant_card_visible(recovery.data(), 160, 90));
+        const auto recovery_on_1080 = project_centered(recovery, 1920, 1080, 1920, 1080);
+        CHECK(recovery_screen_visible(recovery_on_1080.data(), 1920, 1080));
+        // V2 T2: Sequoia's Country screen has no template, so first boot is the card on a quiet
+        // disk. Its card is light grey (236), and idle Sequoia still adds one 64 KB qcow2 cluster
+        // about every minute.
+        const auto sequoia_country = load_screen("country_sequoia.ppm");
+        const auto sequoia_on_1080 = project_centered(sequoia_country, 1920, 1080, 1920, 1080);
+        CHECK(setup_assistant_card_visible(sequoia_on_1080.data(), 1920, 1080, kGreyCardLevel));
+        CHECK(!setup_assistant_card_visible(sequoia_on_1080.data(), 1920, 1080));   // Tahoe's level: white only
+        CHECK(!recovery_screen_visible(sequoia_on_1080.data(), 1920, 1080));
+        CHECK(!setup_assistant_card_visible(recovery_on_1080.data(), 1920, 1080, kGreyCardLevel));
+        // V2 T2: Sequoia's dark Terminal makes the screen signature 0; it still counts.
+        CHECK(terminal_shortcut_worked(0x1234, 0, true));
+        CHECK(terminal_shortcut_worked(0x1234, 0x5678, true));
+        CHECK(!terminal_shortcut_worked(0x1234, 0x1234, true));
+        CHECK(!terminal_shortcut_worked(0x1234, 0, false));
+        CHECK(disk_still_quiet(34207956992ull, 34207956992ull));
+        CHECK(disk_still_quiet(34207956992ull, 34207956992ull + 30 * 65536));
+        CHECK(!disk_still_quiet(34207956992ull, 34207956992ull + 17ull * 1024 * 1024));
+        for (const char* name : {"country.ppm", "country_25g342.ppm", "voiceover_tahoe.ppm", "boot_logo.ppm", "welcome.ppm",
+                                 "welcome_pending.ppm", "welcome_tahoe.ppm", "normal_app.ppm", "filevault.ppm", "update.ppm"}) {
+            const auto screen = load_screen(name);
+            if (screen.size() != 160 * 90 * 3 || recovery_screen_visible(screen.data(), 160, 90)) {
+                std::cerr << "recovery screen mismatch: " << name << "\n";
+                return 1;
+            }
+        }
+        CHECK(!recovery_screen_visible(nullptr, 0, 0));
+        CHECK(!recovery_screen_visible(blank_1080.data(), 1920, 1080));
     }
     std::vector<uint8_t> blank(160 * 90 * 3, 255);
     CHECK(recognize_setup_assistant(blank.data(), 160, 90).step == SetupAssistantStep::Unknown);
@@ -383,6 +584,19 @@ int main() {
     CHECK(process_runs_executable(GetCurrentProcessId(), own_executable));
     CHECK(!process_runs_executable(GetCurrentProcessId(), standalone_ssh / "ssh.exe"));
     CHECK(!process_runs_executable(0, own_executable));
+    // WSM runs its own qemu-system-x86_64.exe: a process with the same image name but another path
+    // (here: this test, against a copy of itself) must not count as this install's runtime.
+    {
+        const auto own_pids = processes_running_executable(own_executable);
+        CHECK(std::find(own_pids.begin(), own_pids.end(), GetCurrentProcessId()) != own_pids.end());
+        const fs::path other_install = root / "other-install" / fs::path(own_executable).filename();
+        fs::create_directories(other_install.parent_path());
+        CHECK(fs::copy_file(own_executable, other_install));
+        const auto other_pids = processes_running_executable(other_install);
+        CHECK(std::find(other_pids.begin(), other_pids.end(), GetCurrentProcessId()) == other_pids.end());
+        fs::remove(other_install); fs::remove(other_install.parent_path());
+        CHECK(runtime_qemu_executable("C:\\X") == fs::path("C:\\X\\runtime\\reims-ctl\\qemu\\current\\bin\\qemu-system-x86_64.exe"));
+    }
     CHECK(qmp_status_name("{\"return\":{\"status\": \"paused\",\"running\":false}}") == "paused");
     CHECK(qmp_status_name("{\"return\":{\"status\":\"running\"}}") == "running");
     CHECK(qmp_status_name("{\"error\":{}}").empty());
@@ -411,15 +625,25 @@ int main() {
     { std::ofstream(key2) << "different key"; }
     const std::string copy2 = ssh_private_key_path_impl(root2.string(), true);
     CHECK(!copy2.empty() && copy2 != copy && same_key_contents(key2, copy2));
+    // L-317: each instance's key has its own copy; the per-instance ssh entries use them side by side.
+    const VmPaths sonoma{root, "sonoma-t"};
+    fs::create_directories(sonoma.guest_dir());
+    { std::ofstream(sonoma.guest_dir() / "id_ed25519") << "sonoma key"; }
+    const std::string copy3 = ssh_private_key_path_impl(sonoma, true);
+    CHECK(!copy3.empty() && copy3 != copy && same_key_contents(sonoma.guest_dir() / "id_ed25519", copy3));
+    CHECK(same_key_contents(ssh_key, ssh_private_key_path_impl(root.string(), true)));   // the default's copy is kept
+    CHECK(ssh_private_key_path(sonoma) == (sonoma.guest_dir() / "id_ed25519").string());
+    fs::remove(fs::path(copy3)); fs::remove(fs::path(copy3).parent_path());
+    fs::remove_all(root / "runtime" / "config" / "instances");
     CHECK(SetEnvironmentVariableA("LOCALAPPDATA", previous_local));
     fs::remove(fs::path(copy)); fs::remove(fs::path(copy).parent_path());
     fs::remove(fs::path(copy2)); fs::remove(fs::path(copy2).parent_path());
-    fs::remove(root / "WSM" / "ssh"); fs::remove(root / "WSM");
+    fs::remove(root / "Hermit" / "ssh"); fs::remove(root / "Hermit");
     fs::remove(key2); fs::remove(key2.parent_path()); fs::remove(key2.parent_path().parent_path());
     fs::remove(key2.parent_path().parent_path().parent_path()); fs::remove(root2);
     fs::remove(ssh_key);
     CHECK(should_isolate_reims_registry(root));
-    const auto vm_dir = root / "runtime" / "reims-ctl" / "vms" / "wsm-default";
+    const auto vm_dir = root / "runtime" / "reims-ctl" / "vms" / wsm::product::kVmName;
     fs::create_directories(vm_dir);
     { std::ofstream(vm_dir / "vm.toml") << "legacy"; }
     CHECK(!should_isolate_reims_registry(root));
@@ -456,6 +680,15 @@ int main() {
     AppRegistry reopened(db); CHECK(reopened.load());
     AppBundleInfo found; CHECK(reopened.find(app.id, found));
     CHECK(found.name == app.name && found.bundle_path == app.bundle_path);
+
+    // L-320: /etc/kcpassword as `od -An -v -tx1` prints it, back to the password. "abc" is
+    // 61 62 63 00 + 8 padding NULs, XORed with Apple's key 7d 89 52 23 d2 bc dd ea a3 b9 1f.
+    CHECK(kc_password_from_od(" 1c eb 31 23 d2 bc dd ea a3 b9 1f 7d\n") == "abc");
+    CHECK(kc_password_from_od(" 1c eb 31 23 d2 bc dd ea a3 b9 1f\n").empty());   // not a 12-byte block
+    CHECK(kc_password_from_od(" 7d 89 52 23 d2 bc dd ea a3 b9 1f 7d\n").empty());   // empty password
+    CHECK(kc_password_from_od(" 77 eb 31 23 d2 bc dd ea a3 b9 1f 7d\n").empty());   // a control character
+    CHECK(kc_password_from_od("cat: /etc/kcpassword: No such file\n").empty());
+    CHECK(kc_password_from_od("").empty());
 
     const fs::path password_file = root / "runtime" / "config" / "guest" / "password";
     const fs::path pending_file = root / "runtime" / "config" / "guest" / "password.pending";

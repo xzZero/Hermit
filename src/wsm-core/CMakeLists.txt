@@ -9,6 +9,7 @@ target_include_directories(wsm-core PUBLIC
 )
 
 target_link_libraries(wsm-core PUBLIC
+    nlohmann_json
     wsm-proto
     WinHvPlatform
     dxgi

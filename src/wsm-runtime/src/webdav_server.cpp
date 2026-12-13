@@ -12,8 +12,10 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <deque>
 #include <map>
 #include <mutex>
+#include <random>
 #include <sstream>
 #include <vector>
 
@@ -199,10 +201,14 @@ struct Target {
     bool root = false;            // the list of drives
     bool litter = false;          // a macOS AppleDouble/.DS_Store name: accepted, never stored
     fs::path path;                // otherwise the Windows path
+    fs::path share_root;          // the share's root, which path must stay under
     std::vector<std::string> segs;
+    DriveAccess access = DriveAccess::Off;   // of the share the path is in
+    bool writable() const { return !root && access == DriveAccess::ReadWrite; }
 };
 
-bool map_path(const std::string& rel, Target& t) {
+// Only shares map, by name without case; an unknown or Off share is not found (TD-06).
+bool map_path(const std::string& rel, const std::vector<Share>& shares, Target& t) {
     std::vector<std::string> segs;
     std::string cur;
     for (char c : rel + "/") {
@@ -210,32 +216,149 @@ bool map_path(const std::string& rel, Target& t) {
         else cur.push_back(c);
     }
     for (auto& s : segs) {
-        if (s == "." || s == "..") return false;
+        if (s == "." || s == ".." || !safe_path_segment(s)) return false;
         for (unsigned char c : s) if (c < 0x20 || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') return false;
     }
     t.segs = segs;
     if (segs.empty()) { t.root = true; return true; }
-    if (segs[0].size() != 1 || !std::isalpha(static_cast<unsigned char>(segs[0][0]))) return false;
-    std::wstring p = widen(std::string(1, static_cast<char>(std::toupper(static_cast<unsigned char>(segs[0][0])))) + ":\\");
-    for (size_t i = 1; i < segs.size(); ++i) {
-        p += widen(segs[i]);
-        if (i + 1 < segs.size()) p += L"\\";
-    }
-    t.path = fs::path(p);
+    const std::wstring wanted = widen(segs[0]);
+    const auto drive = std::find_if(shares.begin(), shares.end(), [&](const Share& d) {
+        const std::wstring name = widen(d.name);
+        return CompareStringOrdinal(name.data(), static_cast<int>(name.size()), wanted.data(), static_cast<int>(wanted.size()), TRUE) == CSTR_EQUAL;
+    });
+    if (drive == shares.end() || drive->access == DriveAccess::Off) return false;
+    t.access = drive->access;
+    t.share_root = drive->root;
+    fs::path p = drive->root;
+    for (size_t i = 1; i < segs.size(); ++i) p /= widen(segs[i]);
+    t.path = p;
     t.litter = segs.size() > 1 && is_mac_litter(segs.back());
     return true;
 }
 
-std::vector<std::string> drives() {
-    std::vector<std::string> d;
-    DWORD mask = GetLogicalDrives();
-    for (int i = 0; i < 26; ++i) {
-        if (!(mask & (1u << i))) continue;
-        wchar_t root[4] = {static_cast<wchar_t>(L'A' + i), L':', L'\\', 0};
-        UINT type = GetDriveTypeW(root);
-        if (type == DRIVE_FIXED || type == DRIVE_REMOVABLE) d.push_back(std::string(1, static_cast<char>('A' + i)));
+// PUT writes "<name>.hermit-put-<16 hex>.tmp" first (TD-22); a listing never shows one.
+bool is_put_temp(const std::string& name) {
+    return name.find(".hermit-put-") != std::string::npos && name.size() > 4 && name.compare(name.size() - 4, 4, ".tmp") == 0;
+}
+
+// ---------------------------------------------------------------- I/O on verified handles
+// A path is checked first (share_path_allowed), but the guest can swap a folder for a junction
+// before the file is opened. So every read and write goes through a handle whose own final
+// path is checked again (share_final_allowed) before it is used (review item 1).
+
+struct Handle {
+    HANDLE h = INVALID_HANDLE_VALUE;
+    Handle() = default;
+    explicit Handle(HANDLE v) : h(v) {}
+    Handle(const Handle&) = delete;
+    Handle& operator=(const Handle&) = delete;
+    ~Handle() { if (h != INVALID_HANDLE_VALUE) CloseHandle(h); }
+    bool ok() const { return h != INVALID_HANDLE_VALUE; }
+};
+
+constexpr DWORD kShareAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+
+// The object itself (a junction or symlink is opened as the link, not followed).
+HANDLE open_entry(const fs::path& p, DWORD access) {
+    return CreateFileW(p.c_str(), access, kShareAll, nullptr, OPEN_EXISTING,
+                       FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+}
+
+bool is_reparse(HANDLE h) {
+    FILE_BASIC_INFO info{};
+    return !GetFileInformationByHandleEx(h, FileBasicInfo, &info, sizeof(info)) ||
+           (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+}
+
+bool handle_allowed(HANDLE h, const fs::path& share_root, ShareUse use, const std::vector<fs::path>& guarded) {
+    const auto f = handle_final_path(h);
+    return f && share_final_allowed(*f, share_root, use, guarded);
+}
+
+// The final path a new entry `leaf` would get next to the open `sibling` (same folder).
+std::optional<std::wstring> sibling_final(HANDLE sibling, const std::wstring& leaf) {
+    const auto f = handle_final_path(sibling);
+    if (!f) return std::nullopt;
+    return fs::path(*f).parent_path().wstring() + L"\\" + leaf;
+}
+
+bool delete_by_handle(HANDLE h) {
+    FILE_DISPOSITION_INFO d{TRUE};
+    return SetFileInformationByHandle(h, FileDispositionInfo, &d, sizeof(d)) != 0;
+}
+
+// Renames the open entry h to `leaf` inside the open folder `dir`, relative to that folder's
+// handle, so no path is resolved again. SetFileInformationByHandle rejects a RootDirectory
+// (ERROR_INVALID_PARAMETER), so this calls NtSetInformationFile, which takes one.
+bool rename_by_handle(HANDLE h, HANDLE dir, const std::wstring& leaf, bool replace) {
+    struct IoStatus { void* status_or_pointer; ULONG_PTR information; };
+    using SetInformationFile = LONG(NTAPI*)(HANDLE, IoStatus*, void*, ULONG, int);
+    static const auto set_information = reinterpret_cast<SetInformationFile>(
+        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtSetInformationFile"));
+    constexpr int kFileRenameInformation = 10;
+    if (!set_information || !dir) return false;
+    std::vector<unsigned char> buf(sizeof(FILE_RENAME_INFO) + leaf.size() * sizeof(wchar_t));
+    auto* info = reinterpret_cast<FILE_RENAME_INFO*>(buf.data());   // same layout as FILE_RENAME_INFORMATION
+    info->ReplaceIfExists = replace ? TRUE : FALSE;
+    info->RootDirectory = dir;
+    info->FileNameLength = static_cast<DWORD>(leaf.size() * sizeof(wchar_t));
+    std::memcpy(info->FileName, leaf.data(), leaf.size() * sizeof(wchar_t));
+    IoStatus io{};
+    return set_information(h, &io, info, static_cast<ULONG>(buf.size()), kFileRenameInformation) >= 0;   // NT_SUCCESS
+}
+
+bool copy_bytes(HANDLE from, HANDLE to) {
+    std::vector<char> buf(1 << 20);
+    for (DWORD got = 0;;) {
+        if (!ReadFile(from, buf.data(), static_cast<DWORD>(buf.size()), &got, nullptr)) return false;
+        if (got == 0) return true;
+        DWORD put = 0;
+        if (!WriteFile(to, buf.data(), got, &put, nullptr) || put != got) return false;
     }
-    return d;
+}
+
+// COPY without following links: every source entry is opened as itself and refused if it is
+// a reparse point; every source and destination handle is checked before it is used.
+bool copy_verified(const fs::path& src, const fs::path& dst, const fs::path& src_root, const fs::path& dst_root,
+                   const std::vector<fs::path>& guarded) {
+    Handle in(open_entry(src, GENERIC_READ));
+    if (!in.ok() || is_reparse(in.h) || !handle_allowed(in.h, src_root, ShareUse::Entry, guarded)) return false;
+    FILE_BASIC_INFO info{};
+    if (!GetFileInformationByHandleEx(in.h, FileBasicInfo, &info, sizeof(info))) return false;
+    if (info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+        if (!CreateDirectoryW(dst.c_str(), nullptr)) return false;
+        Handle out(open_entry(dst, DELETE | FILE_READ_ATTRIBUTES));
+        if (!out.ok()) return false;
+        if (is_reparse(out.h) || !handle_allowed(out.h, dst_root, ShareUse::Entry, guarded)) { delete_by_handle(out.h); return false; }
+        WIN32_FIND_DATAW fd{};
+        HANDLE find = FindFirstFileW((src / L"*").c_str(), &fd);
+        if (find == INVALID_HANDLE_VALUE) return true;
+        bool ok = true;
+        do {
+            const std::wstring n = fd.cFileName;
+            if (n == L"." || n == L"..") continue;
+            ok = copy_verified(src / n, dst / n, src_root, dst_root, guarded);
+        } while (ok && FindNextFileW(find, &fd));
+        FindClose(find);
+        return ok;
+    }
+    Handle out(CreateFileW(dst.c_str(), GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES, 0, nullptr, CREATE_NEW,
+                           FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    if (!out.ok()) return false;
+    if (!handle_allowed(out.h, dst_root, ShareUse::Entry, guarded) || !copy_bytes(in.h, out.h)) {
+        delete_by_handle(out.h);
+        return false;
+    }
+    return true;
+}
+
+std::wstring random_hex16() {
+    static std::mutex mu;
+    static std::mt19937_64 gen{(static_cast<uint64_t>(std::random_device{}()) << 32) ^ std::random_device{}()};
+    std::lock_guard<std::mutex> lk(mu);
+    wchar_t b[17];
+    swprintf(b, 17, L"%016llx", static_cast<unsigned long long>(gen()));
+    return b;
 }
 
 std::string mime_of(const fs::path& p) {
@@ -269,11 +392,52 @@ std::string prop_entry(const std::string& href, const std::string& name, bool di
     return o.str();
 }
 
-// AppleDouble / Finder files, by lower-case Windows path (one server per process).
-std::map<std::string, std::string>& litter_store() { static std::map<std::string, std::string> m; return m; }
+// AppleDouble / Finder files, by lower-case Windows path (one server per process). Bounded:
+// at most 64 MiB and 20000 files; the oldest are dropped first (macOS rewrites them as needed).
+class LitterStore {
+public:
+    const std::string* find(const std::string& key) const {
+        const auto it = files_.find(key);
+        return it == files_.end() ? nullptr : &it->second.second;
+    }
+    void put(const std::string& key, std::string data) {
+        erase(key);
+        bytes_ += data.size();
+        files_[key] = {++generation_, std::move(data)};
+        order_.emplace_back(key, generation_);
+        while ((bytes_ > kMaxBytes || files_.size() > kMaxFiles) && !order_.empty()) {
+            const auto [old, gen] = order_.front();
+            order_.pop_front();
+            const auto it = files_.find(old);
+            if (it != files_.end() && it->second.first == gen) erase(old);   // else replaced or gone since
+        }
+        if (order_.size() > 2 * files_.size() + 1024) {   // drop stale order entries
+            std::deque<std::pair<std::string, uint64_t>> live;
+            for (auto& e : order_) {
+                const auto it = files_.find(e.first);
+                if (it != files_.end() && it->second.first == e.second) live.push_back(std::move(e));
+            }
+            order_.swap(live);
+        }
+    }
+    void erase(const std::string& key) {
+        const auto it = files_.find(key);
+        if (it == files_.end()) return;
+        bytes_ -= it->second.second.size();
+        files_.erase(it);
+    }
+
+private:
+    static constexpr size_t kMaxBytes = 64u << 20, kMaxFiles = 20000;
+    std::map<std::string, std::pair<uint64_t, std::string>> files_;   // key -> (generation, data)
+    std::deque<std::pair<std::string, uint64_t>> order_;              // oldest first
+    size_t bytes_ = 0;
+    uint64_t generation_ = 0;
+};
+LitterStore& litter_store() { static LitterStore s; return s; }
 std::mutex& litter_mu() { static std::mutex m; return m; }
 
-bool dest_target(const Request& r, const std::string& token, Target& t) {
+bool dest_target(const Request& r, const std::string& token, const std::vector<Share>& drives, Target& t) {
     std::string d = r.header("destination");
     size_t scheme = d.find("://");
     if (scheme != std::string::npos) {
@@ -283,13 +447,33 @@ bool dest_target(const Request& r, const std::string& token, Target& t) {
     d = url_decode(d);
     const std::string pre = "/" + token;
     if (d.rfind(pre, 0) != 0) return false;
-    return map_path(d.substr(pre.size()), t);
+    return map_path(d.substr(pre.size()), drives, t);
 }
 
 } // namespace
 
 WebDavServer::WebDavServer(uint16_t port, std::string token) : port_(port), token_(std::move(token)) {}
 WebDavServer::~WebDavServer() { stop(); }
+
+void WebDavServer::set_policy(std::function<std::vector<Share>()> provider) {
+    std::lock_guard<std::mutex> lk(policy_mu_);
+    policy_ = std::move(provider);
+}
+
+std::vector<Share> WebDavServer::shares() const {
+    std::lock_guard<std::mutex> lk(policy_mu_);
+    return policy_ ? policy_() : std::vector<Share>{};
+}
+
+void WebDavServer::set_protected_paths(std::vector<std::filesystem::path> paths) {
+    std::lock_guard<std::mutex> lk(policy_mu_);
+    protected_ = std::move(paths);
+}
+
+std::vector<std::filesystem::path> WebDavServer::protected_paths() const {
+    std::lock_guard<std::mutex> lk(policy_mu_);
+    return protected_;
+}
 
 bool WebDavServer::start(std::string& err) {
     if (running_.load()) return true;
@@ -308,6 +492,9 @@ bool WebDavServer::start(std::string& err) {
         closesocket(s);
         return false;
     }
+    sockaddr_in bound{};
+    int bound_len = sizeof(bound);
+    if (getsockname(s, reinterpret_cast<sockaddr*>(&bound), &bound_len) == 0) port_ = ntohs(bound.sin_port);
     listen_ = static_cast<uintptr_t>(s);
     running_.store(true);
     acceptor_ = std::thread(&WebDavServer::accept_loop, this);
@@ -370,8 +557,9 @@ void WebDavServer::serve(uintptr_t sock) {
         if (q != std::string::npos) path.erase(q);
         path = url_decode(path);
         Target t;
+        const std::vector<Share> shared = shares();
         bool ok_path = path.rfind(pre, 0) == 0 && (path.size() == pre.size() || path[pre.size()] == '/') &&
-                       map_path(path.substr(pre.size()), t);
+                       map_path(path.substr(pre.size()), shared, t);
         std::string out;
 
         if (!enabled_.load() || !ok_path) {
@@ -392,35 +580,35 @@ void WebDavServer::serve(uintptr_t sock) {
             const std::string key = lower(narrow(t.path.wstring()));
             auto& store = litter_store();
             std::unique_lock<std::mutex> lk(litter_mu());
-            auto it = store.find(key);
+            const std::string* it = store.find(key);
             if (r.method == "PUT") {
                 std::string data;
                 lk.unlock();
                 auto keep = [&](const char* p, size_t n) { if (data.size() < (1u << 20)) data.append(p, n); return true; };
                 if (!(chunked ? c.read_chunked(keep) : c.read_body(clen, keep))) break;
                 lk.lock();
-                bool existed = store.count(key) != 0;
-                if (store.size() < 20000) store[key] = std::move(data);
+                const bool existed = store.find(key) != nullptr;
+                store.put(key, std::move(data));
                 out = existed ? response(204, "No Content") : response(201, "Created");
             } else {
                 drain();
-                if (r.method == "DELETE") { if (it != store.end()) store.erase(it); out = response(204, "No Content"); }
+                if (r.method == "DELETE") { store.erase(key); out = response(204, "No Content"); }
                 else if (r.method == "LOCK" || r.method == "UNLOCK" || r.method == "PROPPATCH" || r.method == "OPTIONS")
                     out = r.method == "UNLOCK" ? response(204, "No Content") : response(200, "OK", {}, {},
                           r.method == "LOCK" ? "Lock-Token: <opaquelocktoken:wsm-litter>\r\n" : "");
-                else if (it == store.end()) out = response(404, "Not Found");
+                else if (!it) out = response(404, "Not Found");
                 else if (r.method == "PROPFIND")
                     out = response(207, "Multi-Status", "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:multistatus xmlns:D=\"DAV:\">" +
-                                   prop_entry(href, t.segs.back(), false, it->second.size(), std::time(nullptr), 0, 0, false,
+                                   prop_entry(href, t.segs.back(), false, it->size(), std::time(nullptr), 0, 0, false,
                                               "application/octet-stream") + "</D:multistatus>", "application/xml; charset=utf-8");
                 else if (r.method == "GET" || r.method == "HEAD")
-                    out = response(200, "OK", r.method == "GET" ? it->second : std::string(), "application/octet-stream");
+                    out = response(200, "OK", r.method == "GET" ? *it : std::string(), "application/octet-stream");
                 else if (r.method == "MOVE" || r.method == "COPY") {
                     Target d;
-                    if (dest_target(r, token_, d) && d.litter) {
-                        std::string v = it->second;
-                        if (r.method == "MOVE") store.erase(it);
-                        store[lower(narrow(d.path.wstring()))] = std::move(v);
+                    if (dest_target(r, token_, shared, d) && d.litter) {
+                        std::string v = *it;
+                        if (r.method == "MOVE") store.erase(key);
+                        store.put(lower(narrow(d.path.wstring())), std::move(v));
                     }
                     out = response(201, "Created");
                 } else out = response(405, "Method Not Allowed");
@@ -429,10 +617,22 @@ void WebDavServer::serve(uintptr_t sock) {
             continue;
         }
 
-        const bool exists = t.root || fs::exists(t.path, ec);
+        // H5: secrets, Hermit's own files and autostart folders stay out of reach, and no junction
+        // or symlink leads off the shared drive, whatever the drive's access.
+        const std::vector<fs::path> guarded = protected_paths();
+        const ShareUse use = r.method == "DELETE" || r.method == "MOVE" ? ShareUse::Tree
+                           : r.method == "COPY"                         ? ShareUse::CopySource
+                                                                        : ShareUse::Entry;
+        const bool denied = !t.root && r.method != "OPTIONS" && !share_path_allowed(t.path, t.share_root, use, guarded);
+        if (test_hook_ && !denied) test_hook_(r.method);
+
+        const bool exists = !denied && (t.root || fs::exists(t.path, ec));
         const bool is_dir = t.root || (exists && fs::is_directory(t.path, ec));
 
-        if (r.method == "OPTIONS") {
+        if (denied) {
+            drain();
+            out = response(403, "Forbidden");
+        } else if (r.method == "OPTIONS") {
             drain();
             out = response(200, "OK", {}, {}, "Allow: OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, COPY, MOVE, PROPFIND, PROPPATCH, LOCK, UNLOCK\r\n");
         } else if (r.method == "PROPFIND") {
@@ -446,10 +646,12 @@ void WebDavServer::serve(uintptr_t sock) {
                 if (t.root) {
                     body += prop_entry(pre + "/", "Windows", true, 0, std::time(nullptr));
                     if (children)
-                        for (auto& d : drives()) {
+                        for (const auto& d : shared) {
+                            if (d.access == DriveAccess::Off) continue;
+                            const std::string letter = url_encode_segment(d.name);
                             ULARGE_INTEGER fr{}, tot{};
-                            GetDiskFreeSpaceExW(widen(d + ":\\").c_str(), &fr, &tot, nullptr);
-                            body += prop_entry(pre + "/" + d + "/", d, true, 0, std::time(nullptr), fr.QuadPart,
+                            GetDiskFreeSpaceExW(d.root.wstring().c_str(), &fr, &tot, nullptr);
+                            body += prop_entry(pre + "/" + letter + "/", d.name, true, 0, std::time(nullptr), fr.QuadPart,
                                                tot.QuadPart - fr.QuadPart, true);
                         }
                 } else {
@@ -470,7 +672,7 @@ void WebDavServer::serve(uintptr_t sock) {
                             std::wstring wn = it->path().filename().wstring();
                             if (is_windows_system(wn)) continue;
                             std::string n = narrow(wn);
-                            if (is_mac_litter(n)) continue;
+                            if (is_mac_litter(n) || is_put_temp(n)) continue;
                             std::error_code e2;
                             bool d = it->is_directory(e2);
                             if (e2) continue;
@@ -490,9 +692,20 @@ void WebDavServer::serve(uintptr_t sock) {
             if (!exists) {
                 out = response(404, "Not Found");
             } else if (is_dir) {
-                out = response(200, "OK", "<html><body>WSM: Windows drives for macOS.</body></html>", "text/html");
+                out = response(200, "OK", "<html><body>Hermit: Windows drives for macOS.</body></html>", "text/html");
+            } else if (Handle file(CreateFileW(t.path.c_str(), GENERIC_READ, kShareAll, nullptr, OPEN_EXISTING, 0, nullptr));
+                       !file.ok() || !handle_allowed(file.h, t.share_root, ShareUse::Entry, guarded)) {
+                out = response(file.ok() ? 403 : 404, file.ok() ? "Forbidden" : "Not Found");
             } else {
-                uint64_t size = fs::file_size(t.path, ec);
+                LARGE_INTEGER file_size{};
+                GetFileSizeEx(file.h, &file_size);
+                FILETIME written{};
+                GetFileTime(file.h, nullptr, nullptr, &written);
+                ULARGE_INTEGER ticks{};
+                ticks.LowPart = written.dwLowDateTime;
+                ticks.HighPart = written.dwHighDateTime;
+                const std::time_t modified = static_cast<std::time_t>((ticks.QuadPart - 116444736000000000ULL) / 10000000ULL);
+                uint64_t size = static_cast<uint64_t>(file_size.QuadPart);
                 uint64_t from = 0, to_ = size ? size - 1 : 0;
                 bool ranged = false;
                 std::string range = r.header("range");
@@ -510,22 +723,22 @@ void WebDavServer::serve(uintptr_t sock) {
                 std::ostringstream hd;
                 hd << "HTTP/1.1 " << (ranged ? "206 Partial Content" : "200 OK") << "\r\nServer: WSM\r\nAccept-Ranges: bytes\r\n"
                    << "Content-Type: " << mime_of(t.path) << "\r\nContent-Length: " << len << "\r\n"
-                   << "Last-Modified: " << http_date(to_time_t(fs::last_write_time(t.path, ec))) << "\r\n";
+                   << "Last-Modified: " << http_date(modified) << "\r\n";
                 if (ranged) hd << "Content-Range: bytes " << from << "-" << to_ << "/" << size << "\r\n";
                 hd << "\r\n";
                 if (!send_all(s, hd.str())) break;
                 if (r.method == "GET" && len) {
-                    std::ifstream f(t.path, std::ios::binary);
-                    f.seekg(static_cast<std::streamoff>(from));
+                    LARGE_INTEGER at{};
+                    at.QuadPart = static_cast<LONGLONG>(from);
+                    SetFilePointerEx(file.h, at, nullptr, FILE_BEGIN);
                     std::vector<char> b(1 << 20);
                     uint64_t left = len;
                     bool okw = true;
-                    while (left && f && okw) {
-                        f.read(b.data(), static_cast<std::streamsize>(std::min<uint64_t>(left, b.size())));
-                        std::streamsize got = f.gcount();
-                        if (got <= 0) break;
+                    while (left && okw) {
+                        DWORD got = 0;
+                        if (!ReadFile(file.h, b.data(), static_cast<DWORD>(std::min<uint64_t>(left, b.size())), &got, nullptr) || got == 0) break;
                         okw = send_all(s, b.data(), static_cast<size_t>(got));
-                        left -= static_cast<uint64_t>(got);
+                        left -= got;
                     }
                     if (!okw || left) break;   // the client can't trust this connection any more
                 }
@@ -539,38 +752,89 @@ void WebDavServer::serve(uintptr_t sock) {
                 if (!(chunked ? c.read_chunked([](const char*, size_t) { return true; })
                               : c.read_body(clen, [](const char*, size_t) { return true; }))) break;
                 out = response(201, "Created");
+            } else if (!t.writable()) {
+                drain(); out = response(403, "Forbidden");
             } else if (!fs::is_directory(t.path.parent_path(), ec)) {
                 drain(); out = response(409, "Conflict");
             } else {
+                // Into a temporary file next to the target, then renamed over it: a cancelled or
+                // failed upload leaves the old file as it was (TD-22).
+                // The temporary file is created, then checked where it really is; the target's
+                // final path is its folder plus the target name. The rename is done on the
+                // handle, within that same folder.
                 const bool existed = exists;
-                std::ofstream f(t.path, std::ios::binary | std::ios::trunc);
-                auto write = [&](const char* p, size_t n) { f.write(p, static_cast<std::streamsize>(n)); return true; };
-                bool got = chunked ? c.read_chunked(write) : c.read_body(clen, write);
-                bool wrote = static_cast<bool>(f);
-                f.close();
+                const std::wstring leaf = t.path.filename().wstring();
+                const fs::path tmp = fs::path(t.path.wstring() + L".hermit-put-" + random_hex16() + L".tmp");
+                Handle f(CreateFileW(tmp.c_str(), GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES, 0, nullptr, CREATE_NEW,
+                                     FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+                const auto target = f.ok() ? sibling_final(f.h, leaf) : std::nullopt;
+                // The rename needs the folder as a handle (a bare name is resolved against the
+                // current directory); it must be the very folder the temporary file is in.
+                Handle dir(CreateFileW(t.path.parent_path().c_str(), FILE_TRAVERSE | FILE_ADD_FILE | FILE_READ_ATTRIBUTES, kShareAll,
+                                       nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+                const auto dir_final = dir.ok() ? handle_final_path(dir.h) : std::nullopt;
+                const bool same_dir = dir_final && target && fs::path(*target).parent_path() == fs::path(*dir_final);
+                const bool placed = same_dir && handle_allowed(f.h, t.share_root, ShareUse::Entry, guarded) &&
+                                    share_final_allowed(*target, t.share_root, ShareUse::Entry, guarded);
+                bool wrote = placed;
+                auto write = [&](const char* p, size_t n) {
+                    DWORD put = 0;
+                    wrote = wrote && WriteFile(f.h, p, static_cast<DWORD>(n), &put, nullptr) && put == n;
+                    return true;
+                };
+                const bool got = chunked ? c.read_chunked(write) : c.read_body(clen, write);
+                const bool renamed = f.ok() && got && wrote && FlushFileBuffers(f.h) && rename_by_handle(f.h, dir.h, leaf, true);
+                if (f.ok() && !renamed) delete_by_handle(f.h);
                 if (!got) break;
-                out = !wrote ? response(403, "Forbidden") : existed ? response(204, "No Content") : response(201, "Created");
+                if (!renamed) out = response(403, "Forbidden");
+                else out = existed ? response(204, "No Content") : response(201, "Created");
             }
         } else if (r.method == "DELETE") {
             drain();
             if (t.root || t.segs.size() < 2) out = response(403, "Forbidden");
             else if (t.litter) out = response(204, "No Content");
+            else if (!t.writable()) out = response(403, "Forbidden");
             else if (!exists) out = response(404, "Not Found");
-            else { fs::remove_all(t.path, ec); out = ec ? response(403, "Forbidden") : response(204, "No Content"); }
+            else if (Handle entry(open_entry(t.path, DELETE | FILE_READ_ATTRIBUTES));
+                     !entry.ok() || !handle_allowed(entry.h, t.share_root, ShareUse::Tree, guarded)) {
+                out = response(403, "Forbidden");
+            } else {
+                FILE_BASIC_INFO info{};
+                GetFileInformationByHandleEx(entry.h, FileBasicInfo, &info, sizeof(info));
+                bool ok;
+                if (!(info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) || (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+                    ok = delete_by_handle(entry.h);   // a file, or a link itself (never what it points to)
+                } else {
+                    // A real folder: remove_all never descends into junctions or symlinks, and
+                    // the guest cannot put a protected folder under it (MOVE of one is refused).
+                    fs::remove_all(t.path, ec);
+                    ok = !ec;
+                }
+                out = ok ? response(204, "No Content") : response(403, "Forbidden");
+            }
         } else if (r.method == "MKCOL") {
             drain();
-            if (t.root || t.segs.size() < 2 || t.litter) out = response(403, "Forbidden");
+            if (t.root || t.segs.size() < 2 || t.litter || !t.writable()) out = response(403, "Forbidden");
             else if (exists) out = response(405, "Method Not Allowed");
             else if (!fs::is_directory(t.path.parent_path(), ec)) out = response(409, "Conflict");
-            else out = fs::create_directory(t.path, ec) ? response(201, "Created") : response(403, "Forbidden");
+            else if (!CreateDirectoryW(t.path.c_str(), nullptr)) out = response(403, "Forbidden");
+            else {
+                Handle dir(open_entry(t.path, DELETE | FILE_READ_ATTRIBUTES));
+                const bool ok = dir.ok() && !is_reparse(dir.h) && handle_allowed(dir.h, t.share_root, ShareUse::Entry, guarded);
+                if (dir.ok() && !ok) delete_by_handle(dir.h);
+                out = ok ? response(201, "Created") : response(403, "Forbidden");
+            }
         } else if (r.method == "MOVE" || r.method == "COPY") {
             drain();
             Target d;
             bool overwrite = lower(r.header("overwrite")) != "f";
-            if (t.root || t.segs.size() < 2 || !dest_target(r, token_, d) || d.root || d.segs.size() < 2) {
+            if (t.root || t.segs.size() < 2 || !dest_target(r, token_, shared, d) || d.root || d.segs.size() < 2) {
                 out = response(403, "Forbidden");
             } else if (t.litter || d.litter) {
                 out = response(201, "Created");
+            } else if (!d.writable() || (r.method == "MOVE" && !t.writable()) ||
+                       !share_path_allowed(d.path, d.share_root, ShareUse::Tree, guarded)) {
+                out = response(403, "Forbidden");
             } else if (!exists) {
                 out = response(404, "Not Found");
             } else {
@@ -580,16 +844,35 @@ void WebDavServer::serve(uintptr_t sock) {
                 } else {
                     if (dest_existed) fs::remove_all(d.path, ec);
                     ec.clear();
-                    if (r.method == "MOVE") fs::rename(t.path, d.path, ec);
-                    else fs::copy(t.path, d.path, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
-                    out = ec ? response(409, "Conflict") : dest_existed ? response(204, "No Content") : response(201, "Created");
+                    bool ok;
+                    if (r.method == "MOVE") {
+                        // The source as itself and the destination folder, both checked on their
+                        // handles; the rename happens on the source handle, into that folder.
+                        Handle from(open_entry(t.path, DELETE | FILE_READ_ATTRIBUTES));
+                        Handle into(CreateFileW(d.path.parent_path().c_str(), FILE_TRAVERSE | FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_READ_ATTRIBUTES,
+                                                kShareAll, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+                        const auto into_final = into.ok() ? handle_final_path(into.h) : std::nullopt;
+                        ok = from.ok() && into_final && handle_allowed(from.h, t.share_root, ShareUse::Tree, guarded) &&
+                             share_final_allowed(*into_final + L"\\" + d.path.filename().wstring(), d.share_root, ShareUse::Tree, guarded) &&
+                             rename_by_handle(from.h, into.h, d.path.filename().wstring(), false);
+                    } else {
+                        ok = copy_verified(t.path, d.path, t.share_root, d.share_root, guarded);
+                        if (!ok) fs::remove_all(d.path, ec);   // what was copied before the refusal
+                    }
+                    out = !ok ? response(409, "Conflict") : dest_existed ? response(204, "No Content") : response(201, "Created");
                 }
             }
+        } else if (r.method == "PROPPATCH" && !t.root && !t.writable()) {
+            drain();
+            out = response(403, "Forbidden");
         } else if (r.method == "PROPPATCH") {
             drain();
             std::string body = "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>" +
                                xml_escape(href) + "</D:href><D:propstat><D:prop/><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>";
             out = response(207, "Multi-Status", body, "application/xml; charset=utf-8");
+        } else if (r.method == "LOCK" && !exists && !t.root && !t.writable()) {
+            drain();
+            out = response(403, "Forbidden");   // LOCK on a new name would create it
         } else if (r.method == "LOCK") {
             drain();
             // Locks are advisory only (one user, one Mac); macOS needs class 2 to mount read-write.
@@ -600,9 +883,18 @@ void WebDavServer::serve(uintptr_t sock) {
                                "<D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope><D:depth>0</D:depth>" +
                                "<D:timeout>Second-3600</D:timeout><D:locktoken><D:href>" + tok + "</D:href></D:locktoken>" +
                                "</D:activelock></D:lockdiscovery></D:prop>";
-            if (!exists && !t.root && !t.litter && t.segs.size() >= 2 && fs::is_directory(t.path.parent_path(), ec))
-                std::ofstream(t.path, std::ios::binary | std::ios::app);   // LOCK on a new name creates it
-            out = response(200, "OK", body, "application/xml; charset=utf-8", std::string("Lock-Token: <") + tok + ">\r\n");
+            bool locked = true;
+            if (!exists && !t.root && !t.litter && t.segs.size() >= 2 && fs::is_directory(t.path.parent_path(), ec)) {
+                // LOCK on a new name creates it.
+                Handle made(CreateFileW(t.path.c_str(), GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES, 0, nullptr, CREATE_NEW,
+                                        FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+                if (made.ok() && !handle_allowed(made.h, t.share_root, ShareUse::Entry, guarded)) {
+                    delete_by_handle(made.h);
+                    locked = false;
+                }
+            }
+            out = locked ? response(200, "OK", body, "application/xml; charset=utf-8", std::string("Lock-Token: <") + tok + ">\r\n")
+                         : response(403, "Forbidden");
         } else if (r.method == "UNLOCK") {
             drain();
             out = response(204, "No Content");
@@ -610,7 +902,7 @@ void WebDavServer::serve(uintptr_t sock) {
             drain();
             out = response(405, "Method Not Allowed");
         }
-        if (const char* lg = std::getenv("WSM_SHARE_LOG")) {   // diagnostics: one line per request
+        if (const char* lg = std::getenv("HERMIT_SHARE_LOG")) {   // diagnostics: one line per request
             std::ofstream(lg, std::ios::app) << r.method << " " << path.substr(pre.size()) << " -> " << out.substr(9, 3)
                                              << " depth=" << r.header("depth") << "\n";
         }

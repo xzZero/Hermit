@@ -39,7 +39,7 @@ private:
 // One QMP connection kept open for many commands (QmpUnixClient pays a connect, the greeting
 // and qmp_capabilities on every command, which put that handshake into every keystroke and
 // every frame). QEMU serves one client per QMP socket, so a session needs a socket of its own
-// (RuntimeHost gives the runtime wsm-in.sock and wsm-cap.sock); when that socket isn't there
+// (RuntimeHost gives the runtime in.sock and cap.sock in runtime_socket_dir); when that socket isn't there
 // it falls back to a per-command QmpUnixClient on the shared one. Thread-safe.
 class QmpSession {
 public:

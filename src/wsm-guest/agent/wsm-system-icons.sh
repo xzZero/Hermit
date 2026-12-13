@@ -6,7 +6,7 @@
 #
 #   wsm-system-icons.sh <out.tar>
 setopt NULL_GLOB
-out="${1:-$HOME/Library/Caches/WSM/system-icons.tar}"
+out="${1:-$HOME/Library/Caches/Hermit/system-icons.tar}"
 dir=$(mktemp -d /tmp/wsm-icons.XXXXXX)
 trap 'rm -rf "$dir"' EXIT
 typeset -a apps

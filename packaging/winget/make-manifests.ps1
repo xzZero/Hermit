@@ -1,8 +1,8 @@
-# Writes the winget manifests for a WSM release (package id mxhm11cr.WSM), ready to submit to
+# Writes the winget manifests for a Hermit release (package id xzZero.Hermit), ready to submit to
 # https://github.com/microsoft/winget-pkgs (for example with `wingetcreate submit <folder>`).
-# Run after the release's WSM-Setup-<version>.exe is uploaded to GitHub:
+# Run after the release's Hermit-Setup-<version>.exe is uploaded to GitHub:
 #
-#   .\make-manifests.ps1 -Version 0.2.5 -Installer ..\..\dist\WSM-Setup-0.2.5.exe
+#   .\make-manifests.ps1 -Version 0.1.0 -Installer ..\..\dist\Hermit-Setup-0.1.0.exe
 #
 # The SHA-256 is taken from the local file, which must be the exact file attached to the release.
 param(
@@ -11,11 +11,11 @@ param(
     [string]$OutDir = (Join-Path $PSScriptRoot "manifests")
 )
 $ErrorActionPreference = 'Stop'
-if ($Version -notmatch '^[0-9]+(\.[0-9]+){1,3}$') { throw 'Use a plain version such as 0.2.5' }
+if ($Version -notmatch '^[0-9]+(\.[0-9]+){1,3}$') { throw 'Use a plain version such as 0.1.0' }
 $sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $Installer).Hash.ToUpperInvariant()
-$id = 'mxhm11cr.WSM'
-$url = "https://github.com/mxhm11cr/WSM/releases/download/v$Version/WSM-Setup-$Version.exe"
-$dir = Join-Path $OutDir "m\mxhm11cr\WSM\$Version"
+$id = 'xzZero.Hermit'
+$url = "https://github.com/xzZero/Hermit/releases/download/v$Version/Hermit-Setup-$Version.exe"
+$dir = Join-Path $OutDir "m\xzZero\Hermit\$Version"
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 
 @"
@@ -44,7 +44,7 @@ InstallerSwitches:
   Silent: /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /UPGRADE=1
   SilentWithProgress: /SILENT /SUPPRESSMSGBOXES /NORESTART /UPGRADE=1
 UpgradeBehavior: install
-ProductCode: '{FC777B63-3C0A-4B29-9E05-817D50AA8BA9}_is1'
+ProductCode: '{F35671EF-8D87-4244-AB57-4A9C0E15009A}_is1'
 Installers:
 - Architecture: x64
   InstallerUrl: $url
@@ -58,18 +58,18 @@ ManifestVersion: 1.6.0
 PackageIdentifier: $id
 PackageVersion: $Version
 PackageLocale: en-US
-Publisher: mxhm11cr
-PublisherUrl: https://github.com/mxhm11cr
-PackageName: WSM
-PackageUrl: https://github.com/mxhm11cr/WSM
+Publisher: xzZero
+PublisherUrl: https://github.com/xzZero
+PackageName: Hermit
+PackageUrl: https://github.com/xzZero/Hermit
 License: Proprietary
 ShortDescription: Windows Subsystem for macOS - run macOS apps in their own windows on Windows.
-Description: WSM manages a virtualized macOS runtime in the background and shows Mac apps in their own Windows windows, with Start menu shortcuts, clipboard sharing and access to Windows drives.
+Description: Hermit manages a virtualized macOS runtime in the background and shows Mac apps in their own Windows windows, with Start menu shortcuts, clipboard sharing and access to Windows drives.
 Tags:
 - macos
 - virtualization
 - wsl
-ReleaseNotesUrl: https://github.com/mxhm11cr/WSM/releases/tag/v$Version
+ReleaseNotesUrl: https://github.com/xzZero/Hermit/releases/tag/v$Version
 ManifestType: defaultLocale
 ManifestVersion: 1.6.0
 "@ | Set-Content -Encoding utf8 (Join-Path $dir "$id.locale.en-US.yaml")

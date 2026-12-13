@@ -81,3 +81,9 @@ runtime/config/auto-update
 runtime/config/ui-scale
 runtime/config/idle-shutdown
 runtime/config/installer-path.txt
+WSM-diagnostics-*.txt
+
+# Per-install API token (DPAPI-protected), written by hermitd
+runtime/config/api-token
+runtime/config/api-token.tmp-*
+Hermit-diagnostics-*.txt

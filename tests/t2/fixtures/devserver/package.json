@@ -1,0 +1,5 @@
+{
+  "name": "hermit-devserver",
+  "private": true,
+  "scripts": { "dev": "node server.js" }
+}

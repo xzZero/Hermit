@@ -1,23 +1,15 @@
 #include "wsm/services.hpp"
 
 #include <windows.h>
-#include <mmdeviceapi.h>
-#include <audioclient.h>
-#include <functiondiscoverykeys_devpkey.h>
-#include <wrl/client.h>
 
 #include <atomic>
 #include <cstring>
-#include <filesystem>
-#include <mutex>
 #include <thread>
 
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "user32.lib")
 
 namespace wsm::services {
-
-using Microsoft::WRL::ComPtr;
 
 namespace {
 std::string wide_to_utf8(const wchar_t* s) {
@@ -37,7 +29,28 @@ std::wstring utf8_to_wide(const std::string& s) {
     MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), out.data(), len);
     return out;
 }
+
+// set_host_text's request to the monitor thread; lParam owns a heap std::wstring.
+constexpr UINT kSetHostText = WM_APP + 7;
+
+// The DWORD stored under a clipboard format; nullopt when absent. The clipboard must be open.
+std::optional<DWORD> clipboard_dword(UINT format) {
+    if (!format || !IsClipboardFormatAvailable(format)) return std::nullopt;
+    HANDLE h = GetClipboardData(format);
+    if (!h || GlobalSize(h) < sizeof(DWORD)) return std::nullopt;
+    const auto* p = static_cast<const DWORD*>(GlobalLock(h));
+    if (!p) return std::nullopt;
+    const DWORD value = *p;
+    GlobalUnlock(h);
+    return value;
+}
 } // namespace
+
+bool clipboard_content_private(bool exclude_monitor_format_present, std::optional<DWORD> can_include_in_history,
+                               std::optional<DWORD> can_upload_to_cloud) {
+    return exclude_monitor_format_present || (can_include_in_history && *can_include_in_history == 0) ||
+           (can_upload_to_cloud && *can_upload_to_cloud == 0);
+}
 
 // ============================================================================
 // ClipboardBridge
@@ -57,30 +70,61 @@ static bool open_clipboard_retry(HWND hwnd) {
 struct ClipboardBridge::Impl {
     TextCallback on_change;
     std::atomic<bool> running{false};
-    std::atomic<bool> suppress_next{false};
+    std::atomic<bool> enabled{true};
+    // Clipboard sequence number right after our own write: that update is not sent back.
+    std::atomic<DWORD> own_sequence{0};
     HWND hwnd = nullptr;
     std::thread thread;
+    const UINT fmt_exclude = RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
+    const UINT fmt_history = RegisterClipboardFormatW(L"CanIncludeInClipboardHistory");
+    const UINT fmt_cloud = RegisterClipboardFormatW(L"CanUploadToCloudClipboard");
+
+    // On the monitor thread, which owns hwnd.
+    void write(const std::wstring& w) {
+        if (!open_clipboard_retry(hwnd)) return;
+        EmptyClipboard();
+        const size_t bytes = (w.size() + 1) * sizeof(wchar_t);
+        HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        void* dst = mem ? GlobalLock(mem) : nullptr;
+        if (dst) {
+            std::memcpy(dst, w.c_str(), bytes);
+            GlobalUnlock(mem);
+            if (!SetClipboardData(CF_UNICODETEXT, mem)) GlobalFree(mem);
+        } else if (mem) {
+            GlobalFree(mem);
+        }
+        CloseClipboard();
+        own_sequence.store(GetClipboardSequenceNumber());
+    }
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         auto* self = reinterpret_cast<Impl*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (msg == kSetHostText) {
+            auto* text = reinterpret_cast<std::wstring*>(lParam);
+            if (self && self->enabled.load()) self->write(*text);
+            delete text;
+            return 0;
+        }
         if (self && msg == WM_CLIPBOARDUPDATE) {
-            if (self->suppress_next.exchange(false)) return 0;
-            if (self->on_change) {
-                if (open_clipboard_retry(hwnd)) {
-                    HANDLE hData = GetClipboardData(CF_UNICODETEXT);
-                    if (hData) {
-                        auto* psz = static_cast<const wchar_t*>(GlobalLock(hData));
-                        if (psz) {
-                            std::string text = wide_to_utf8(psz);
-                            GlobalUnlock(hData);
-                            CloseClipboard();
-                            self->on_change(text);
-                            return 0;
-                        }
-                    }
-                    CloseClipboard();
+            if (GetClipboardSequenceNumber() == self->own_sequence.load()) return 0;   // our own write
+            if (!self->enabled.load() || !self->on_change) return 0;
+            if (!open_clipboard_retry(hwnd)) return 0;
+            if (clipboard_content_private(IsClipboardFormatAvailable(self->fmt_exclude) != 0, clipboard_dword(self->fmt_history),
+                                          clipboard_dword(self->fmt_cloud))) {
+                CloseClipboard();   // a password manager's copy: stays on Windows
+                return 0;
+            }
+            std::string text;
+            bool have = false;
+            if (HANDLE hData = GetClipboardData(CF_UNICODETEXT)) {
+                if (auto* psz = static_cast<const wchar_t*>(GlobalLock(hData))) {
+                    text = wide_to_utf8(psz);
+                    have = true;
+                    GlobalUnlock(hData);
                 }
             }
+            CloseClipboard();
+            if (have) self->on_change(text);
             return 0;
         }
         return DefWindowProcW(hwnd, msg, wParam, lParam);
@@ -117,12 +161,15 @@ bool ClipboardBridge::start(TextCallback on_host_clipboard_change) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        impl_->running.store(false);
+        // Texts still queued after WM_QUIT: free them, never write them.
+        while (PeekMessageW(&msg, impl_->hwnd, kSetHostText, kSetHostText, PM_REMOVE))
+            delete reinterpret_cast<std::wstring*>(msg.lParam);
         if (impl_->hwnd) {
             RemoveClipboardFormatListener(impl_->hwnd);
             DestroyWindow(impl_->hwnd);
             impl_->hwnd = nullptr;
         }
-        impl_->running.store(false);
     });
 
     while (!ready.load()) Sleep(1);
@@ -135,27 +182,15 @@ void ClipboardBridge::stop() {
     if (impl_->thread.joinable()) impl_->thread.join();
 }
 
+// The monitor thread writes it (it owns the clipboard window); the copy is freed there, or
+// here when it cannot be posted.
 bool ClipboardBridge::set_host_text(const std::string& utf8_text) {
-    std::wstring w = utf8_to_wide(utf8_text);
-    if (!open_clipboard_retry(impl_->hwnd)) return false;
-    EmptyClipboard();
-    size_t bytes = (w.size() + 1) * sizeof(wchar_t);
-    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (!hMem) {
-        CloseClipboard();
+    if (!impl_->enabled.load() || !impl_->running.load() || !impl_->hwnd) return false;
+    auto* copy = new std::wstring(utf8_to_wide(utf8_text));
+    if (!PostMessageW(impl_->hwnd, kSetHostText, 0, reinterpret_cast<LPARAM>(copy))) {
+        delete copy;
         return false;
     }
-    void* dst = GlobalLock(hMem);
-    std::memcpy(dst, w.c_str(), bytes);
-    GlobalUnlock(hMem);
-    impl_->suppress_next.store(true);
-    if (!SetClipboardData(CF_UNICODETEXT, hMem)) {
-        impl_->suppress_next.store(false);
-        GlobalFree(hMem);
-        CloseClipboard();
-        return false;
-    }
-    CloseClipboard();
     return true;
 }
 
@@ -174,178 +209,7 @@ std::string ClipboardBridge::get_host_text() const {
     return res;
 }
 
-// ============================================================================
-// WasapiAudioBridge
-// ============================================================================
-struct WasapiAudioBridge::Impl {
-    bool initialized = false;
-    bool com_inited = false;
-    uint32_t sample_rate = 48000;
-    uint16_t channels = 2;
-    uint32_t buffer_frames = 0;
-    std::string device_name;
-
-    ComPtr<IMMDeviceEnumerator> enumerator;
-    ComPtr<IMMDevice> device;
-    ComPtr<IAudioClient> audio_client;
-    ComPtr<IAudioRenderClient> render_client;
-    std::mutex mutex;
-};
-
-WasapiAudioBridge::WasapiAudioBridge() : impl_(std::make_unique<Impl>()) {}
-WasapiAudioBridge::~WasapiAudioBridge() { shutdown(); }
-
-bool WasapiAudioBridge::initialize(uint32_t sample_rate, uint16_t channels) {
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    if (impl_->initialized) return true;
-
-    HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    if (SUCCEEDED(hr)) impl_->com_inited = true;
-
-    hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
-                          IID_PPV_ARGS(&impl_->enumerator));
-    if (FAILED(hr)) return false;
-
-    hr = impl_->enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &impl_->device);
-    if (FAILED(hr)) return false;
-
-    ComPtr<IPropertyStore> props;
-    if (SUCCEEDED(impl_->device->OpenPropertyStore(STGM_READ, &props))) {
-        PROPVARIANT pv;
-        PropVariantInit(&pv);
-        if (SUCCEEDED(props->GetValue(PKEY_Device_FriendlyName, &pv)) && pv.vt == VT_LPWSTR) {
-            impl_->device_name = wide_to_utf8(pv.pwszVal);
-        }
-        PropVariantClear(&pv);
-    }
-
-    hr = impl_->device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
-                                 reinterpret_cast<void**>(impl_->audio_client.GetAddressOf()));
-    if (FAILED(hr)) return false;
-
-    WAVEFORMATEX* mix_fmt = nullptr;
-    hr = impl_->audio_client->GetMixFormat(&mix_fmt);
-    if (FAILED(hr) || !mix_fmt) return false;
-
-    impl_->sample_rate = mix_fmt->nSamplesPerSec;
-    impl_->channels = mix_fmt->nChannels;
-    (void)sample_rate;
-    (void)channels;
-
-    // 20ms low-latency shared-mode buffer
-    REFERENCE_TIME duration = 200000;
-    hr = impl_->audio_client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, duration, 0, mix_fmt, nullptr);
-    CoTaskMemFree(mix_fmt);
-    if (FAILED(hr)) return false;
-
-    impl_->audio_client->GetBufferSize(&impl_->buffer_frames);
-    hr = impl_->audio_client->GetService(IID_PPV_ARGS(&impl_->render_client));
-    if (FAILED(hr)) return false;
-
-    hr = impl_->audio_client->Start();
-    if (FAILED(hr)) return false;
-
-    impl_->initialized = true;
-    return true;
-}
-
-void WasapiAudioBridge::shutdown() {
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    if (impl_->audio_client) impl_->audio_client->Stop();
-    impl_->render_client.Reset();
-    impl_->audio_client.Reset();
-    impl_->device.Reset();
-    impl_->enumerator.Reset();
-    if (impl_->com_inited) {
-        CoUninitialize();
-        impl_->com_inited = false;
-    }
-    impl_->initialized = false;
-}
-
-bool WasapiAudioBridge::write_float_pcm(const float* interleaved_samples, uint32_t frame_count) {
-    std::lock_guard<std::mutex> lock(impl_->mutex);
-    if (!impl_->initialized || !interleaved_samples || frame_count == 0) return false;
-
-    UINT32 padding = 0;
-    if (FAILED(impl_->audio_client->GetCurrentPadding(&padding))) return false;
-    UINT32 avail = impl_->buffer_frames - padding;
-    if (avail == 0) return false;
-
-    UINT32 to_write = (frame_count < avail) ? frame_count : avail;
-    BYTE* dst = nullptr;
-    if (FAILED(impl_->render_client->GetBuffer(to_write, &dst))) return false;
-    std::memcpy(dst, interleaved_samples, static_cast<size_t>(to_write) * impl_->channels * sizeof(float));
-    impl_->render_client->ReleaseBuffer(to_write, 0);
-    return true;
-}
-
-std::string WasapiAudioBridge::device_name() const { return impl_->device_name; }
-bool WasapiAudioBridge::is_initialized() const noexcept { return impl_->initialized; }
-
-// ============================================================================
-// SharedFolderManager
-// ============================================================================
-bool SharedFolderManager::add_mapping(const SharedFolderMapping& mapping, std::string& err) {
-    if (mapping.id.empty() || mapping.host_path.empty()) {
-        err = "Mapping id and host_path are required.";
-        return false;
-    }
-    std::error_code ec;
-    auto canon = std::filesystem::weakly_canonical(mapping.host_path, ec);
-    if (ec) {
-        err = "Invalid host_path: " + ec.message();
-        return false;
-    }
-    // Security rule: never allow mapping the entire system drive root
-    std::string s = canon.string();
-    if (s == "C:\\" || s == "c:\\") {
-        err = "Mapping the entire C:\\ system drive is disallowed by WSM security policy.";
-        return false;
-    }
-    for (const auto& m : mappings_) {
-        if (m.id == mapping.id) {
-            err = "Duplicate mapping id: " + mapping.id;
-            return false;
-        }
-    }
-    SharedFolderMapping clean = mapping;
-    clean.host_path = s;
-    mappings_.push_back(std::move(clean));
-    return true;
-}
-
-bool SharedFolderManager::remove_mapping(const std::string& id) {
-    for (auto it = mappings_.begin(); it != mappings_.end(); ++it) {
-        if (it->id == id) {
-            mappings_.erase(it);
-            return true;
-        }
-    }
-    return false;
-}
-
-std::vector<SharedFolderMapping> SharedFolderManager::list() const { return mappings_; }
-
-bool SharedFolderManager::resolve_safe_host_path(const std::string& mapping_id,
-                                                 const std::string& rel_path,
-                                                 std::string& out_path) const {
-    for (const auto& m : mappings_) {
-        if (m.id != mapping_id) continue;
-        std::error_code ec;
-        auto base = std::filesystem::weakly_canonical(m.host_path, ec);
-        if (ec) return false;
-        auto combined = std::filesystem::weakly_canonical(base / rel_path, ec);
-        if (ec) return false;
-        std::string b = base.string();
-        std::string c = combined.string();
-        if (c.size() >= b.size() && c.compare(0, b.size(), b) == 0) {
-            out_path = c;
-            return true;
-        }
-        return false; // Path traversal blocked
-    }
-    return false;
-}
+void ClipboardBridge::set_enabled(bool on) { impl_->enabled.store(on); }
+bool ClipboardBridge::enabled() const { return impl_->enabled.load(); }
 
 } // namespace wsm::services

@@ -1,33 +1,64 @@
 #pragma once
 #include <windows.h>
 #include <shlobj.h>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <system_error>
+
+#include "wsm/product.hpp"
 
 namespace wsm::core {
 
+// Stable FNV-1a 64 identity of a data root, so per-install files outside the root (the SSH key
+// copy, the socket directory) never collide between installs.
+inline uint64_t root_id(const std::string& root) {
+    std::filesystem::path p = std::filesystem::path(root).lexically_normal();
+    // "X\." normalises to "X\": drop the trailing separator so both name one root (not "H:\").
+    if (!p.has_filename() && p.has_relative_path()) p = p.parent_path();
+    uint64_t h = 14695981039346656037ull;
+    for (unsigned char c : p.string()) { h ^= c; h *= 1099511628211ull; }
+    return h;
+}
+
+// %LOCALAPPDATA% (the environment wins over the shell folder so tests can redirect it).
+inline bool local_app_data(char (&out)[MAX_PATH]) {
+    DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", out, MAX_PATH);
+    if (n > 0 && n < MAX_PATH) return true;
+    return SUCCEEDED(SHGetFolderPathA(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, out));
+}
+
+// The per-user folder under %LOCALAPPDATA% (socket directory, SSH key copies, root.txt).
+inline std::filesystem::path data_dir_in(const std::filesystem::path& local_app) {
+    return local_app / wsm::product::kDataDirName;
+}
+
 // Portable, machine-agnostic WSM path resolver.
 // Priority:
-//   1. %WSM_ROOT% environment variable (if set)
-//   2. %LOCALAPPDATA%\WSM\root.txt (user-selected storage folder in WSM Manager)
+//   1. %HERMIT_ROOT% (if set)
+//   2. root.txt in data_dir_in(%LOCALAPPDATA%)
 //   3. Directory containing the executable if it contains a `runtime` or `ui` sibling
-//   4. %LOCALAPPDATA%\WSM (universal default on any Windows 10/11 PC)
+//   4. data_dir_in(%LOCALAPPDATA%) (universal default on any Windows 10/11 PC)
 inline std::string resolve_wsm_root() {
     namespace fs = std::filesystem;
 
+    // Narrow strings use the process code page: UTF-8 in every Hermit program (hermit.manifest,
+    // TD-28), so any path converts. Buffers are sized by the API, never cut at MAX_PATH.
     // 1. Environment variable override
-    char env_buf[MAX_PATH] = {};
-    DWORD n = GetEnvironmentVariableA("WSM_ROOT", env_buf, MAX_PATH);
-    if (n > 0 && n < MAX_PATH) {
-        return std::string(env_buf, n);
+    if (const DWORD need = GetEnvironmentVariableW(wsm::product::kRootEnvVar, nullptr, 0); need > 1) {
+        std::wstring env(need, L'\0');
+        const DWORD n = GetEnvironmentVariableW(wsm::product::kRootEnvVar, env.data(), need);
+        // string() throws when the path has characters outside a non-UTF-8 code page; fall through.
+        if (n > 0 && n < need) try { return fs::path(env.substr(0, n)).string(); } catch (const std::system_error&) {}
     }
 
-    // 2. Persistent user-chosen storage path (%LOCALAPPDATA%\WSM\root.txt)
+    // 2. Persistent user-chosen storage path (root.txt)
     char local_app[MAX_PATH] = {};
-    if (SUCCEEDED(SHGetFolderPathA(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, local_app))) {
-        fs::path cfg = fs::path(local_app) / "WSM" / "root.txt";
-        if (fs::exists(cfg)) {
+    if (local_app_data(local_app)) {
+        const fs::path cfg = data_dir_in(local_app) / "root.txt";
+        std::error_code ec;
+        if (fs::exists(cfg, ec)) {
             std::ifstream f(cfg);
             std::string line;
             if (std::getline(f, line) && !line.empty()) {
@@ -37,57 +68,44 @@ inline std::string resolve_wsm_root() {
         }
     }
 
-    // 3. Portable layout relative to exe (e.g. <root>\bin\wsmd.exe or <root>\build\native\bin\wsmd.exe)
-    char exe_buf[MAX_PATH] = {};
-    if (GetModuleFileNameA(nullptr, exe_buf, MAX_PATH) > 0) {
-        fs::path p = fs::path(exe_buf).parent_path();
+    // 3. Portable layout relative to exe (e.g. <root>\bin\hermitd.exe or <root>\build\native\bin\hermitd.exe)
+    std::wstring exe(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD n = GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size()));
+        if (n < exe.size()) { exe.resize(n); break; }
+        if (exe.size() >= 32768) { exe.clear(); break; }
+        exe.resize(exe.size() * 2);
+    }
+    if (!exe.empty()) {
+        fs::path p = fs::path(exe).parent_path();
         for (int up = 0; up < 4; ++up) {
-            if (fs::exists(p / "src" / "wsm-manager") || fs::exists(p / "ui")) {
-                return p.string();
+            std::error_code ec;
+            if (fs::exists(p / "src" / "wsm-manager", ec) || fs::exists(p / "ui", ec)) {
+                try { return p.string(); } catch (const std::system_error&) { break; }
             }
             if (!p.has_parent_path() || p == p.parent_path()) break;
             p = p.parent_path();
         }
     }
 
-    // 4. Universal fallback: %LOCALAPPDATA%\WSM
+    // 4. Universal fallback: %LOCALAPPDATA%\Hermit
     if (local_app[0] != '\0') {
-        return (fs::path(local_app) / "WSM").string();
+        return data_dir_in(local_app).string();
     }
-    return "C:\\WSM";
+    return fs::path(wsm::product::kFallbackRoot).string();
 }
 
 inline bool save_wsm_root(const std::string& new_root) {
     namespace fs = std::filesystem;
     char local_app[MAX_PATH] = {};
-    if (FAILED(SHGetFolderPathA(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, local_app))) return false;
-    fs::path dir = fs::path(local_app) / "WSM";
+    if (!local_app_data(local_app)) return false;
+    fs::path dir = data_dir_in(local_app);
     std::error_code ec;
     fs::create_directories(dir, ec);
     std::ofstream f(dir / "root.txt", std::ios::trunc);
     if (!f) return false;
     f << new_root << "\n";
     return true;
-}
-
-// Auto-tunes guest vCPUs & RAM dynamically for ANY host PC (8 GB / 16 GB / 32 GB / 64 GB+)
-inline void compute_recommended_guest_resources(uint32_t& out_vcpus, uint32_t& out_ram_mb) {
-    SYSTEM_INFO si{};
-    GetSystemInfo(&si);
-    uint32_t threads = si.dwNumberOfProcessors;
-    out_vcpus = (threads >= 12) ? 6 : (threads >= 8 ? 4 : (threads >= 4 ? 2 : 2));
-
-    MEMORYSTATUSEX ms{};
-    ms.dwLength = sizeof(ms);
-    uint64_t total_mb = 8192;
-    if (GlobalMemoryStatusEx(&ms)) {
-        total_mb = ms.ullTotalPhys / (1024ULL * 1024ULL);
-    }
-    // Use ~33% of host RAM, clamped to [4096 MB, 12288 MB] so Windows never swap-thrashes
-    uint64_t target = (total_mb / 3ULL / 1024ULL) * 1024ULL;
-    if (target < 4096) target = 4096;
-    if (target > 12288) target = 12288;
-    out_ram_mb = static_cast<uint32_t>(target);
 }
 
 } // namespace wsm::core

@@ -1,6 +1,8 @@
 #include "wsm/app_installer.hpp"
 #include "wsm/guest_app_path.hpp"
+#include "wsm/guest_setup.hpp"
 #include "wsm/shell_integration.hpp"
+#include "wsm/ssh_tools.hpp"
 
 #include <windows.h>
 
@@ -120,6 +122,16 @@ int run_hidden_w(std::wstring cmdline, DWORD timeout_ms) {
 
 } // namespace
 
+std::string install_failure_reason(int rc, const std::string& last_error) {
+    if (rc == kGuestScriptTimedOut)   // ssh is cut, but the install in macOS (ditto, xip) goes on
+        return "the install took longer than " + std::to_string(kAppInstallTimeoutMs / 3600000) +
+               " hours, so Hermit stopped waiting. It may still be running in macOS. For Xcode, once /Applications/Xcode.app is "
+               "complete, finish it in a macOS Terminal: sudo xcodebuild -license accept && sudo xcodebuild -runFirstLaunch && "
+               "sudo DevToolsSecurity -enable, and for the iOS platform xcodebuild -downloadPlatform iOS -architectureVariant universal "
+               "(or install the .xip again, which repeats the whole install)";
+    return last_error.empty() ? "the installer stopped unexpectedly" : last_error;
+}
+
 bool png_to_ico(const std::string& png_path, const std::string& ico_path) {
     std::ifstream in(png_path, std::ios::binary);
     if (!in) return false;
@@ -148,7 +160,7 @@ AppInstaller::~AppInstaller() {
     if (worker_.joinable()) worker_.join();
 }
 
-uint64_t AppInstaller::start(const std::string& raw, bool open_after) {
+uint64_t AppInstaller::start(const std::string& raw, bool open_after, bool accept_xcode_license, bool ios_platform) {
     if (busy_.exchange(true)) return 0;
     std::string path = raw;
     while (!path.empty() && (path.back() == '\r' || path.back() == '\n' || path.back() == ' ' || path.back() == '"')) path.pop_back();
@@ -162,9 +174,11 @@ uint64_t AppInstaller::start(const std::string& raw, bool open_after) {
         st_.file = utf8_filename(path);
         st_.stage = "Getting ready";
         st_.opens = open_after;
+        st_.accept_xcode_license = accept_xcode_license;
+        st_.ios_platform = ios_platform;
     }
     if (worker_.joinable()) worker_.join();
-    worker_ = std::thread(&AppInstaller::run, this, job, path, open_after, false);
+    worker_ = std::thread(&AppInstaller::run, this, job, path, open_after, false, accept_xcode_license, ios_platform);
     return job;
 }
 
@@ -181,7 +195,7 @@ uint64_t AppInstaller::start_builtin(const std::string& a, bool open_after) {
         st_.opens = open_after;
     }
     if (worker_.joinable()) worker_.join();
-    worker_ = std::thread(&AppInstaller::run, this, job, a, open_after, true);
+    worker_ = std::thread(&AppInstaller::run, this, job, a, open_after, true, true, false);
     return job;
 }
 
@@ -196,7 +210,9 @@ std::string AppInstaller::status_json() const {
     o << "{\"job\":" << s.job << ",\"running\":" << (s.running ? "true" : "false")
       << ",\"done\":" << (s.done ? "true" : "false") << ",\"ok\":" << (s.ok ? "true" : "false")
       << ",\"percent\":" << s.percent << ",\"stage\":\"" << jesc(s.stage) << "\",\"error\":\"" << jesc(s.error)
-      << "\",\"file\":\"" << jesc(s.file) << "\",\"opens\":" << (s.opens ? "true" : "false") << ",\"apps\":[";
+      << "\",\"file\":\"" << jesc(s.file) << "\",\"opens\":" << (s.opens ? "true" : "false")
+      << ",\"accept_xcode_license\":" << (s.accept_xcode_license ? "true" : "false")
+      << ",\"ios_platform\":" << (s.ios_platform ? "true" : "false") << ",\"apps\":[";
     for (size_t i = 0; i < s.app_ids.size(); ++i)
         o << (i ? "," : "") << "{\"id\":\"" << jesc(s.app_ids[i]) << "\",\"name\":\"" << jesc(s.app_names[i]) << "\"}";
     o << "]}";
@@ -217,7 +233,7 @@ void AppInstaller::fail(const std::string& error) {
     st_.error = error;
 }
 
-void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin) {
+void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin, bool xcode_license, bool ios_platform) {
     struct Release { std::atomic<bool>& b; ~Release() { b.store(false); } } release{busy_};
     std::error_code ec;
     fs::path source;
@@ -239,17 +255,19 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
     }
     if (!up) { fail("The macOS runtime didn't respond. Try again in a minute."); return; }
 
-    const std::string inbox = "Library/Caches/WSM/inbox";
-    streamer_.guest_exec("mkdir -p ~/" + inbox + " ~/Library/Caches/WSM/icons", nullptr, 20000);
-    if (!streamer_.copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-install.sh", "Library/Caches/WSM/wsm-install.sh")) {
+    // Hermit 0.3.0: ~/Library/Caches/Hermit (made here on an older guest), else Hermit's folder.
+    const std::string cache = streamer_.guest_cache();
+    const std::string inbox = cache + "/inbox";
+    streamer_.guest_exec("mkdir -p ~/" + inbox + " ~/" + cache + "/icons", nullptr, 20000);
+    if (!streamer_.copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-install.sh", cache + "/wsm-install.sh")) {
         fail("The installer couldn't be copied into the macOS runtime."); return;
     }
     std::string install_cmd;
     if (builtin) {
         // Ships with macOS: nothing to copy, the script only reports it (path vetted in start_builtin).
         set(45, "Adding " + guest_app_name(path));
-        const std::string command = "zsh ~/Library/Caches/WSM/wsm-install.sh --builtin " +
-                                    guest_shell_quote(path) + " ~/Library/Caches/WSM/icons";
+        const std::string command = "zsh ~/" + cache + "/wsm-install.sh --builtin " +
+                                    guest_shell_quote(path) + " ~/" + cache + "/icons";
         // SSH is launched through the Windows ANSI API; encode UTF-8 commands so Unicode app
         // names arrive unchanged and shell metacharacters remain inside the quoted argument.
         install_cmd = "printf %s " + guest_command_base64(command) + " | base64 -D | zsh";
@@ -264,7 +282,7 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
     if (fs::is_directory(source, ec)) {
         // tar runs with the wide command line, so the source folder may have any name.
         const std::wstring pack = staging_dir + L"\\wsm-pack-" + std::to_wstring(GetTickCount64()) + L".tar";
-        std::wstring cmd = L"C:\\Windows\\System32\\tar.exe -cf \"" + pack + L"\" -C \"" +
+        std::wstring cmd = L"\"" + system_tool(L"tar.exe") + L"\" -cf \"" + pack + L"\" -C \"" +
                            source.parent_path().wstring() + L"\" \"" + source.filename().wstring() + L"\"";
         if (run_hidden_w(cmd, 10 * 60 * 1000) != 0) { fail("The app folder couldn't be packed for copying."); return; }
         tmp_pack = narrow_utf8(pack);
@@ -281,7 +299,7 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
                                     (ascii_only(ext) ? ext : std::wstring());
         if (!CreateHardLinkW(staged.c_str(), source.c_str(), nullptr) &&
             !CopyFileExW(source.c_str(), staged.c_str(), nullptr, nullptr, nullptr, 0)) {
-            fail("The file couldn't be prepared for copying. Check that there is free space on the WSM drive."); return;
+            fail("The file couldn't be prepared for copying. Check that there is free space on the Hermit drive."); return;
         }
         tmp_pack = narrow_utf8(staged);
         local = fs::path(staged).string();
@@ -293,7 +311,10 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
 
     // 3. Install inside macOS.
     set(45, "Installing");
-    install_cmd = "zsh ~/Library/Caches/WSM/wsm-install.sh ~/" + inbox + "/" + remote_name + " ~/Library/Caches/WSM/icons; "
+    // P4 X1: the Xcode licence consent travels as environment (wsm-install.sh's xcode_first_launch).
+    const std::string consent = std::string(xcode_license ? "WSM_XCODE_LICENSE=accept " : "") +
+                                (xcode_license && ios_platform ? "WSM_XCODE_IOS=1 " : "");
+    install_cmd = consent + "zsh ~/" + cache + "/wsm-install.sh ~/" + inbox + "/" + remote_name + " ~/" + cache + "/icons; "
                   "rc=$?; rm -f ~/" + inbox + "/" + remote_name + "; exit $rc";
     }
     struct Found { std::string id, name, ver, app, png; };
@@ -301,7 +322,7 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
     std::string last_error;
     int rc = streamer_.guest_exec(
         install_cmd,
-        nullptr, 120 * 60 * 1000,   // Xcode: unpacking a .xip and its first-launch setup
+        nullptr, kAppInstallTimeoutMs,   // Xcode: unpacking a .xip, ditto and its first-launch setup
         [&](const std::string& line) {
             if (line.rfind("STAGE ", 0) == 0) set(60, line.substr(6));
             else if (line.rfind("ERROR ", 0) == 0) last_error = line.substr(6);
@@ -311,7 +332,7 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
             }
         });
     if (rc != 0 || found.empty()) {
-        std::string why = last_error.empty() ? "the installer stopped unexpectedly" : last_error;
+        const std::string why = install_failure_reason(rc, last_error);
         fail(std::string(builtin ? "Couldn't add " : "Couldn't install ") +
              (builtin ? guest_app_name(path) : utf8_stem(path)) + ": " + why + ".");
         return;
@@ -321,10 +342,10 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
     set(85, "Adding to Start menu and Desktop");
     std::vector<std::string> ids, names;
     for (auto& a : found) {
-        std::string png = root_ + "\\runtime\\apps\\icons\\" + a.id + ".png";
-        std::string ico = root_ + "\\runtime\\apps\\icons\\" + a.id + ".ico";
+        const std::string png = app_icon_file(root_, a.id, ".png"), ico = app_icon_file(root_, a.id, ".ico");
         fs::create_directories(root_ + "\\runtime\\apps\\icons", ec);
-        if (streamer_.copy_from_guest(a.png, png)) png_to_ico(png, ico);
+        // No icon for a bundle id that is not safe as a file name (empty paths).
+        if (!png.empty() && streamer_.copy_from_guest(a.png, png)) png_to_ico(png, ico);
 
         AppBundleInfo info;
         info.id = a.id;

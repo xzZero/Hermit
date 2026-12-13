@@ -1,4 +1,6 @@
 #include "wsm/shell_integration.hpp"
+#include "wsm/paths.hpp"
+#include "wsm/product.hpp"
 
 #include <windows.h>
 #include <shlobj.h>
@@ -58,6 +60,13 @@ bool set_hkcu_string(const std::string& subkey, const std::string& val_name, con
                              static_cast<DWORD>(data.size() + 1));
     RegCloseKey(hKey);
     return rc == ERROR_SUCCESS;
+}
+
+std::string get_hkcu_string(const std::string& subkey, const std::string& val_name) {
+    char buf[1024]{}; DWORD size = sizeof(buf) - 1, type = 0;
+    if (RegGetValueA(HKEY_CURRENT_USER, subkey.c_str(), val_name.empty() ? nullptr : val_name.c_str(), RRF_RT_REG_SZ,
+                     &type, buf, &size) != ERROR_SUCCESS) return {};
+    return buf;
 }
 
 } // namespace
@@ -122,11 +131,13 @@ bool convert_icns_to_ico(const std::string& icns_path, const std::string& ico_ou
 
 namespace {
 
-std::wstring launcher_exe_path() {
+std::filesystem::path own_bin_dir() {
     wchar_t buf[MAX_PATH]{};
     GetModuleFileNameW(nullptr, buf, MAX_PATH);
-    return (std::filesystem::path(buf).parent_path() / L"wsmlaunch.exe").wstring();
+    return std::filesystem::path(buf).parent_path();
 }
+std::wstring launcher_exe_path() { return (own_bin_dir() / wsm::product::kLauncherExe).wstring(); }
+
 
 // Windows forbids these in file names; a Mac app name can contain them (e.g. "Foo: Bar").
 std::wstring safe_file_name(const std::string& name) {
@@ -158,7 +169,7 @@ bool write_link(const std::filesystem::path& lnk, const std::string& app_name, c
     Microsoft::WRL::ComPtr<IPropertyStore> props;
     if (SUCCEEDED(link.As(&props))) {
         PROPVARIANT pv;
-        std::wstring aumid = utf8_to_wide("WSM.App." + bundle_id);
+        std::wstring aumid = std::wstring(wsm::product::kAumidPrefix) + utf8_to_wide(bundle_id);
         if (SUCCEEDED(InitPropVariantFromString(aumid.c_str(), &pv))) {
             props->SetValue(PKEY_AppUserModel_ID, pv);
             PropVariantClear(&pv);
@@ -247,7 +258,7 @@ void remove_app_shortcuts(const std::string& app_name, const std::string& bundle
         if (programs.empty() || desktop.empty()) return;
         for (unsigned int variant = 0; variant < 100; ++variant) {
             const auto file = shortcut_name(app_name, variant);
-            for (const auto& p : {programs / file, desktop / file, programs / L"WSM Apps" / file}) {
+            for (const auto& p : {programs / file, desktop / file}) {
                 std::error_code ec;
                 if (std::filesystem::exists(p, ec) && !ec && is_our_link(p, bundle_id)) std::filesystem::remove(p, ec);
             }
@@ -256,15 +267,28 @@ void remove_app_shortcuts(const std::string& app_name, const std::string& bundle
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
 }
 
+
 bool register_windows_shell_associations(const std::string& wsm_exe_path, std::string& err) {
-    struct Assoc { const char* ext; const char* prog_id; const char* desc; };
+    // Opt-in: .dmg/.pkg/.app belong to the user (and to WSM) unless this marker exists.
+    std::error_code gate_ec;
+    if (!std::filesystem::exists(wsm::core::resolve_wsm_root() + "\\runtime\\config\\file-associations", gate_ec)) {
+        err = "File associations are off (create runtime\\config\\file-associations to enable them).";
+        return false;
+    }
+    struct Assoc { const char* ext; std::string prog_id; const char* desc; };
+    const std::string prefix = std::filesystem::path(wsm::product::kProgIdPrefix).string();
     const Assoc list[] = {
-        {".dmg", "WSM.MacDiskImage", "macOS Disk Image (WSM)"},
-        {".pkg", "WSM.MacPackage",   "macOS Installer Package (WSM)"},
-        {".app", "WSM.MacAppBundle", "macOS Application Bundle (WSM)"},
+        {".dmg", prefix + "MacDiskImage", "macOS Disk Image (Hermit)"},
+        {".pkg", prefix + "MacPackage",   "macOS Installer Package (Hermit)"},
+        {".app", prefix + "MacAppBundle", "macOS Application Bundle (Hermit)"},
     };
 
     for (const auto& a : list) {
+        // Remember who had the extension, so uninstall can give it back.
+        const std::string cls = std::string("Software\\Classes\\");
+        const std::string previous = previous_file_type_owner(get_hkcu_string(cls + a.ext, ""), a.prog_id,
+                                                              get_hkcu_string(cls + a.prog_id, "HermitPrevious"));
+        if (!previous.empty()) set_hkcu_string(cls + a.prog_id, "HermitPrevious", previous);
         if (!set_hkcu_string(std::string("Software\\Classes\\") + a.ext, "", a.prog_id) ||
             !set_hkcu_string(std::string("Software\\Classes\\") + a.prog_id, "", a.desc) ||
             !set_hkcu_string(std::string("Software\\Classes\\") + a.prog_id + "\\shell\\open\\command",
