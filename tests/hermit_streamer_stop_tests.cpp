@@ -73,6 +73,20 @@ int main() {
         CHECK(streamer.quick("true", nullptr, 5000) == -1);
         CHECK(std::chrono::steady_clock::now() - t0 < 500ms);
     }
+    {
+        // The root shell (quick_root, 0.3.2) the same way (L-35.1).
+        wsm::runtime::WindowStreamer streamer(compositor, root);
+        auto waiting = std::async(std::launch::async, [&] { return streamer.quick_root("true", nullptr, 25000); });
+        std::this_thread::sleep_for(1500ms);
+        auto t0 = std::chrono::steady_clock::now();
+        streamer.stop();
+        CHECK(waiting.wait_for(5s) == std::future_status::ready);
+        CHECK(waiting.get() == -1);
+        CHECK(std::chrono::steady_clock::now() - t0 < 5s);
+        t0 = std::chrono::steady_clock::now();
+        CHECK(streamer.quick_root("true", nullptr, 5000) == -1);
+        CHECK(std::chrono::steady_clock::now() - t0 < 500ms);
+    }
     closesocket(silent);
     WSACleanup();
     std::error_code ec;
