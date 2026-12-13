@@ -305,9 +305,10 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
     }
     // Review M-27.5: macOS installs only root's copy of the file, and only with this SHA-256.
     std::string sha;
+    LARGE_INTEGER size{};
     {
         HANDLE h = CreateFileA(local.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-        const bool hashed = h != INVALID_HANDLE_VALUE && sha256_handle(h, sha);
+        const bool hashed = h != INVALID_HANDLE_VALUE && GetFileSizeEx(h, &size) && sha256_handle(h, sha);
         if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
         if (!hashed) {
             if (!tmp_pack.empty()) fs::remove(fs::path(widen(tmp_pack, CP_UTF8)), ec);
@@ -321,7 +322,7 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
     // 3. Install inside macOS.
     set(45, "Installing");
     // P4 X1: the Xcode licence consent travels as environment (wsm-install.sh's xcode_first_launch).
-    install_cmd = "export HERMIT_INSTALL_SHA256=" + sha + "\n" +
+    install_cmd = "export HERMIT_INSTALL_SHA256=" + sha + "\nexport HERMIT_INSTALL_SIZE=" + std::to_string(size.QuadPart) + "\n" +
                   std::string(xcode_license ? "export WSM_XCODE_LICENSE=accept\n" : "") +
                   (xcode_license && ios_platform ? "export WSM_XCODE_IOS=1\n" : "") +
                   "set -- " + guest_shell_quote(home + "/inbox/" + remote_name) + " " + guest_shell_quote(home + "/icons") + "\n";

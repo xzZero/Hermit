@@ -33,14 +33,17 @@ trap '' PIPE HUP
 # when this runs as root; the "sudo" calls below then simply run as root.
 as_user() { if [ "$(id -u)" = 0 ]; then sudo -n -u "${HERMIT_USER:-wsm}" -H "$@"; else "$@"; fi; }
 # Review M-27.5: root never works on the user's own file (it could be swapped or turned into a link
-# between any two steps). take_input <file> makes root's copy in $work: only a plain file, an APFS
-# clone (no extra space) or else read as the user, then the copy must be a plain file with the
-# SHA-256 hermitd sent (HERMIT_INSTALL_SHA256). Sets input to the copy; everything else uses it.
+# between any two steps). take_input <file> makes root's copy in $work: read by the user (root
+# never opens the user's path, so a link swapped in reads only what the user may read; L-27.7), at
+# most the size hermitd sent (HERMIT_INSTALL_SIZE: a FIFO or device cannot fill the disk), then
+# the copy must have the SHA-256 hermitd sent (HERMIT_INSTALL_SHA256). Sets input to the copy;
+# everything else uses it.
 take_input() {
     copy=$work/${1##*/}
     if [ ! -f "$1" ] || [ -L "$1" ]; then echo "ERROR the file to install is not a plain file" >&2; return 1; fi
+    case ${HERMIT_INSTALL_SIZE-} in ''|*[!0-9]*) echo "ERROR no size came with the file" >&2; return 1 ;; esac
     [ -n "${HERMIT_INSTALL_SHA256-}" ] || { echo "ERROR no checksum came with the file" >&2; return 1; }
-    cp -c -X -- "$1" "$copy" 2>/dev/null || as_user cat -- "$1" > "$copy" ||
+    as_user head -c "$HERMIT_INSTALL_SIZE" -- "$1" > "$copy" ||
         { rm -f "$copy"; echo "ERROR the file to install couldn't be read" >&2; return 1; }
     sum=$(${WSM_SHA256:-shasum -a 256} "$copy" 2>/dev/null | cut -d' ' -f1)
     if [ ! -f "$copy" ] || [ -L "$copy" ] || [ "$sum" != "$HERMIT_INSTALL_SHA256" ]; then

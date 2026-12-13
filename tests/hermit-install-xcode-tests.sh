@@ -112,8 +112,8 @@ check test "$rc" != 0
 check test "$(grep -c 'cp -c' "$base/part.sh")" = 0
 cp "$base/inbox/A.zip" "$base/sum.zip"; printf 'more' >> "$base/inbox/A.zip"   # grown after hashing
 take grown "$sum" "$base/inbox/A.zip"
-check test "$rc" != 0
-check test ! -e "$base/work/A.zip"
+check test "$rc" = 0
+check cmp -s "$base/work/A.zip" "$base/sum.zip"   # only the sent size was read
 cp "$base/sum.zip" "$base/inbox/A.zip"
 size= take no_size "$sum" "$base/inbox/A.zip"
 check test "$rc" != 0
