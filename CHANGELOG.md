@@ -27,6 +27,9 @@ User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
   share, share checks, storage move and the export file use `\\?\` paths (`wsm::core::long_path`);
   `windows_to_guest` and `hmtpath` map `\\?\C:\...`. An export stages in a folder above a deep
   target; import into a folder too deep for tar and QEMU is refused.
+- `--import` and `--import-in-place` leave a `needs-repair` marker in the instance's config
+  folder; a successful repair (or unregister) removes it. While it is there, `/api/vm/start`
+  answers 409 at once, so `hmt <command>` fails with the repair hint instead of a 10-minute wait.
 
 ## 0.3.0 (unreleased)
 
