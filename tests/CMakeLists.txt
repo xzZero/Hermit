@@ -354,6 +354,10 @@ add_executable(hermit_background_work_tests hermit_background_work_tests.cpp)
 target_link_libraries(hermit_background_work_tests PRIVATE wsm-appman)
 add_test(NAME hermit_background_work_tests COMMAND hermit_background_work_tests)
 
+add_executable(hermit_streamer_stop_tests hermit_streamer_stop_tests.cpp)
+target_link_libraries(hermit_streamer_stop_tests PRIVATE wsm-appman)
+add_test(NAME hermit_streamer_stop_tests COMMAND hermit_streamer_stop_tests)
+
 # Built with the same manifest as Hermit's programs (UTF-8 code page, long paths).
 add_executable(hermit_utf8_paths_tests hermit_utf8_paths_tests.cpp "${PROJECT_SOURCE_DIR}/src/wsm-runtime/hermit.manifest")
 target_link_libraries(hermit_utf8_paths_tests PRIVATE wsm-core)
@@ -469,6 +473,15 @@ add_test(NAME hermit_stream_dirty_tests COMMAND hermit_stream_dirty_tests)
 add_executable(hermit_guest_clock_tests hermit_guest_clock_tests.cpp)
 target_include_directories(hermit_guest_clock_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME hermit_guest_clock_tests COMMAND hermit_guest_clock_tests)
+
+# 0.3.2 (security review L-4.1/L-9.1): Hermit's privileged login and the macOS user's sudo.
+add_executable(hermit_guest_privileged_tests hermit_guest_privileged_tests.cpp)
+target_link_libraries(hermit_guest_privileged_tests PRIVATE wsm-appman)
+add_test(NAME hermit_guest_privileged_tests COMMAND hermit_guest_privileged_tests)
+if(WSM_TEST_BASH)
+    add_test(NAME hermit_privileged_script_tests COMMAND "${WSM_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/hermit-privileged-tests.sh"
+        "${PROJECT_SOURCE_DIR}/src/wsm-guest/agent/hermit-privileged.sh")
+endif()
 
 add_executable(hermit_instance_snapshot_tests hermit_instance_snapshot_tests.cpp)   # P4 V1
 target_link_libraries(hermit_instance_snapshot_tests PRIVATE wsm-appman)

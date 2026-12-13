@@ -31,6 +31,17 @@ export PATH="$base/bin:$PATH" HERMIT_NS_LOG="$base/ns.log"
 # P4 E3: git may be the Command Line Tools stub (it opens an install dialog): the setup never calls it.
 printf '#!/bin/sh\ntouch "%s/git-called"\nexit 99\n' "$base" > "$base/bin/git"
 chmod +x "$base/bin/git"
+# hmt-raise.app's build tools (macOS only): osacompile logs each build and fails on request.
+cat > "$base/bin/osacompile" <<'STUB'
+#!/bin/sh
+echo build >> "$HERMIT_TEST_ROOT/osacompile.log"
+[ -z "${HERMIT_OSA_FAIL-}" ] || exit 1
+while [ $# -gt 1 ] && [ "$1" != -o ]; do shift; done
+mkdir -p "$2/Contents/Resources" && touch "$2/Contents/Info.plist"
+STUB
+printf '#!/bin/sh\nexit 0\n' > "$base/bin/plutil"
+printf '#!/bin/sh\nexit 0\n' > "$base/bin/codesign"
+chmod +x "$base/bin/osacompile" "$base/bin/plutil" "$base/bin/codesign"
 # The user's own ~/.gitconfig: kept byte for byte around Hermit's block.
 printf '[user]\n\tname = Someone\n[credential]\n\thelper = osxkeychain\n' > "$base/home/.gitconfig"
 cp "$base/home/.gitconfig" "$base/gitconfig.orig"
@@ -44,6 +55,17 @@ check test "$(cat "$base/home/.gitconfig")" = "$(cat "$base/gitconfig.orig"; pri
 sh -s < "$first" > /dev/null 2>&1 || { echo "FAIL first run again"; fail=1; }
 check test "$(grep -c '^# >>> hermit >>>$' "$base/home/.gitconfig")" = 1
 check test "$(grep -c 'git-credential-hermit' "$base/home/.gitconfig")" = 1
+# hmt-raise.app: built once with its script inside; an unchanged script is not built again (macOS
+# ties the Accessibility permission to that build). A failed build only warns.
+raise_app=$base/usr/local/hermit/libexec/hmt-raise.app
+check grep -q '^// hmt-raise:' "$raise_app/Contents/Resources/hmt-raise.js"
+check test "$(wc -l < "$base/osacompile.log")" = 1
+rm -rf "$raise_app"
+HERMIT_OSA_FAIL=1 sh -s < "$first" > "$base/out-osa" 2>&1 || { echo "FAIL: a failed hmt-raise build failed the setup"; fail=1; }
+check grep -q 'warning: hmt-raise was not built' "$base/out-osa"
+check test ! -e "$raise_app"
+sh -s < "$first" > /dev/null 2>&1 || { echo "FAIL first run after the failed build"; fail=1; }
+check test -f "$raise_app/Contents/Resources/hmt-raise.js"
 check test "$(readlink "$base/Volumes/C")" = /Users/wsm/Windows/C
 check test "$(readlink "$base/Volumes/D")" = /Users/wsm/Windows/D
 check test "$(readlink "$base/Volumes/proj b")" = "/Users/wsm/Windows/proj b"
@@ -111,6 +133,22 @@ check test "$(readlink "$base/Volumes/X")" = /elsewhere
 check test "$(readlink "$base/Volumes/Macintosh HD")" = /Users/wsm/Windows/Q
 check test "$(cat "$base/etc/paths.d/hermit")" = /usr/local/hermit/bin
 check test -x "$base/usr/local/hermit/bin/hmtpath" -a ! -L "$base/usr/local/hermit/bin/hmtpath"
+
+# 0.3.3 (review H-27.1): hermitd runs the root part as root and the user part as the user. The
+# root part never touches the user's home (root writing there follows the user's links); the user
+# part never calls sudo.
+rm -rf "$base/home/.hermit" "$base/home/Library"; cp "$base/gitconfig.orig" "$base/home/.gitconfig"
+printf '#!/bin/sh\necho "$*" >> "%s/nosudo.log"\nexit 1\n' "$base" > "$base/bin/nosudo"; chmod +x "$base/bin/nosudo"
+{ echo "HERMIT_SETUP_PART=root"; cat "$first"; } | sh -s > "$base/outr" 2>&1 || { echo "FAIL root part:"; cat "$base/outr"; fail=1; }
+check test ! -e "$base/home/.hermit" -a ! -e "$base/home/Library"
+check cmp -s "$base/home/.gitconfig" "$base/gitconfig.orig"
+check test -x "$base/usr/local/hermit/bin/git-credential-hermit"   # the helper is root's
+{ echo "HERMIT_SETUP_PART=user"; cat "$first"; } | HERMIT_SUDO="$base/bin/nosudo" sh -s > "$base/outu" 2>&1 ||
+    { echo "FAIL user part:"; cat "$base/outu"; fail=1; }
+check test ! -e "$base/nosudo.log"
+check test "$(cat "$base/home/.hermit/interop-token")" = 0123456789abcdef0123456789abcdef
+check test -d "$base/home/Library/Caches/Hermit"
+check test "$(grep -c '^# >>> hermit >>>$' "$base/home/.gitconfig")" = 1
 
 # A bad token stops the script before it changes anything.
 rm -rf "$base/usr"

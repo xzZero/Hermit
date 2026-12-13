@@ -33,6 +33,8 @@ The Hermit window (top) lists your Mac apps. Each Mac app, such as Calculator, o
 - **JTAG debugging (experimental).** OpenOCD and GDB work in macOS after `reset halt`.
 - **Runs beside WSM.** Hermit uses its own names, folders and settings, so it can be installed next to WSM.
 
+Inside macOS, Hermit needs one optional permission: Accessibility for its helper `hmt-raise`, so that typing reaches the right window when an app's windows are stacked exactly on top of each other. Turn it on once in System Settings > Privacy & Security > Accessibility; Hermit shows a hint the first time it is needed.
+
 ## Requirements
 
 - Windows 10 or 11, x64. Hermit has been tested on Windows 10 22H2.

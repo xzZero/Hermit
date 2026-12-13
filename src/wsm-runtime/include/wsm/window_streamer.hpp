@@ -178,6 +178,24 @@ public:
     // Runs a short command over the persistent shell session (fast path). Returns exit code.
     int quick(const std::string& command, std::string* out = nullptr, uint32_t timeout_ms = 15000,
               bool counts_as_activity = true);
+    // The same two as root (0.3.2): over Hermit's privileged login when it works, else over the
+    // runtime user's sudo (an older runtime, until its next start makes the login). The command
+    // runs with the runtime user's HOME (root_command, guest_privileged.hpp).
+    int root_exec(const std::string& command, std::string* out = nullptr, uint32_t timeout_ms = 60000,
+                  const std::function<void(const std::string&)>& on_line = {}, const std::string& stdin_text = {}) const;
+    // A guest agent script (src\wsm-guest\agent\<name>) as root, sent on stdin (never a file the
+    // runtime user can write; review H-27.1). prelude goes first: "set -- args", exports.
+    int root_script(const std::string& name, const std::string& prelude, std::string* out = nullptr,
+                    uint32_t timeout_ms = 60000, const std::function<void(const std::string&)>& on_line = {}) const;
+    int quick_root(const std::string& command, std::string* out = nullptr, uint32_t timeout_ms = 15000,
+                   bool counts_as_activity = true);
+    // 0.3.2: makes Hermit's privileged login if the runtime lacks it (over the runtime user's
+    // sudo), checks that it works and records that (privileged_login_marker). False: it does not
+    // work, so root commands stay on the runtime user's sudo ("needs one repair").
+    bool ensure_privileged_login();
+    // 0.3.2: [user] passwordlessSudo in macOS (hermit-privileged.sh over the privileged login).
+    // 1 = set, 0 = macOS not connected (set at its next start), -1 = failed or no privileged login.
+    int apply_wsm_sudo(bool on);
     // The host's scratch folder in the guest, relative to $HOME (product::kGuestCacheDir), made first.
     std::string guest_cache();
     // Copies a file into / out of the runtime user's home (remote paths relative to $HOME).
@@ -186,6 +204,8 @@ public:
     // Shared clipboard (text). on_guest_clipboard is called when a Mac app copies text;
     // set_guest_clipboard puts Windows' clipboard text on the Mac pasteboard.
     void set_on_guest_clipboard(std::function<void(const std::string&)> f) { on_guest_clipboard_ = std::move(f); }
+    // A one-time hint for the user (title, text), e.g. as a tray balloon. Set before start().
+    void set_on_notice(std::function<void(const std::wstring&, const std::wstring&)> f) { on_notice_ = std::move(f); }
     void set_guest_clipboard(const std::string& text);
     // The Windows shares in macOS at ~/Windows/<name> and /Volumes/<name> (WebDavServer's URL);
     // mounted each time the runtime comes up, unmounted when switched off. Safe to call any time.
@@ -288,7 +308,9 @@ private:
     bool lookup(uint64_t host_id, GuestWin& out) const;
     bool focus_guest_window(const GuestWin& window, bool pointer_click = false, int x = 0, int y = 0);
     std::vector<FocusBounds> focus_windows() const;
-    void request_raise(const std::string& bundle);
+    // wid != 0: that window through hmt-raise first (stacked windows), the app if that fails.
+    void request_raise(const std::string& bundle, uint32_t pid = 0, uint32_t wid = 0);
+    bool raise_window(const RaiseRequest& r);
     std::string held_press(const std::vector<std::string>& batches, size_t at,
                            const std::function<bool(const std::string&)>& send);
     std::string abs_events(int gx, int gy) const;
@@ -308,7 +330,17 @@ public:
     // Keyboard focus left WSM's windows: release everything still held in the runtime.
     void on_focus_lost();
 private:
-    std::string ssh_base() const;
+    std::string ssh_base(const std::string& login = "wsm@127.0.0.1") const;
+    int exec_over(const std::string& login, const std::string& remote, std::string* out, uint32_t timeout_ms,
+                  const std::function<void(const std::string&)>& on_line, const std::string& stdin_text) const;
+    struct Shell {   // a persistent ssh + zsh -s
+        std::mutex mu;
+        void* proc = nullptr;
+        void* in = nullptr;
+        void* out = nullptr;
+    };
+    int quick_on(Shell& sh, bool as_root, const std::string& command, std::string* out, uint32_t timeout_ms,
+                 bool counts_as_activity);
     int scp(const std::string& from, const std::string& to, uint32_t timeout_ms) const;
 
     compositor::RootlessCompositor& compositor_;
@@ -425,14 +457,19 @@ private:
     std::string guest_path_of_windows(const std::wstring& path) const;   // "" outside every share
     std::mutex clip_mu_;
     std::string last_clip_;
-    std::mutex sh_mu_;
-    void* sh_proc_ = nullptr;   // persistent ssh + zsh -s
-    void* sh_in_ = nullptr;
-    void* sh_out_ = nullptr;
+    Shell sh_;        // the runtime user
+    Shell root_sh_;   // root (quick_root)
+    // stop() ran: quick_on() starts no shell. Set under handle_mu_, which also guards publishing
+    // and clearing sh_.proc, so stop() never terminates a closed handle.
+    std::atomic<bool> stopped_{false};
     std::atomic<int64_t> last_raise_ms_{0};
-    std::atomic<uint32_t> last_raise_pid_{0};
+    std::atomic<uint32_t> last_raise_wid_{0};
     std::mutex raise_mu_;
-    RaiseQueue raise_q_;
+    RaiseQueue<RaiseRequest> raise_q_;
+    bool raise_hint_shown_ = false;    // guarded by raise_mu_
+    int64_t raise_noperm_ms_ = 0;      // last "no permission" from hmt-raise (raise_mu_)
+    bool raise_failure_logged_[2] = {};   // no permission, other failure: logged once each (raise_mu_)
+    std::function<void(const std::wstring&, const std::wstring&)> on_notice_;
     std::atomic<uint32_t> suppressed_buttons_{0};
     float wheel_remainder_ = 0; // host UI thread; retain precise touchpad deltas
     float wheel_remainder_x_ = 0; // the same for horizontal scrolling (P6 N1)
