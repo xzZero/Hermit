@@ -54,13 +54,16 @@ join_segments() {
 }
 
 if [ "$mode" = u ]; then
-    case $p in
+    w=$p
+    # \\?\C:\a, the long-path form (L-113), is C:\a; \\?\UNC\ and \\?\C:/ are not.
+    case $w in "$bs$bs?$bs"[ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz]:"$bs"*) w=${w#????} ;; esac
+    case $w in
         [ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz]:/*) ;;
         [ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz]:"$bs"*) ;;
         *) fail ;;
     esac
-    letter=$(upper "${p%"${p#?}"}")
-    rest=$(printf %s "${p#???}" | tr "$bs$bs" /)
+    letter=$(upper "${w%"${w#?}"}")
+    rest=$(printf %s "${w#???}" | tr "$bs$bs" /)
     join_segments "$rest" "$bs"
     win=$letter:${out:-$bs}
     uwin=$(upper "$win")

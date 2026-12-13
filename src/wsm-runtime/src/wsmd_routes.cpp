@@ -908,6 +908,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
                    return wsm::http::json_response(200, json{{"ok", false}, {"error", "reims-ctl couldn't delete " + name + "."}});
                std::error_code ec;
                std::filesystem::remove(wsm::runtime::in_place_mark(vm), ec);
+               std::filesystem::remove(vm.needs_repair(), ec);
                if (!vm.is_default()) std::filesystem::remove_all(vm.config_dir(), ec);   // Hermit's own per-instance folder
                if (wsm::runtime::default_instance(ctx.root) == name) {   // the last instance (checked before): back to setup
                    std::filesystem::remove(vm.ready_marker(), ec);
@@ -998,8 +999,12 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
                         std::filesystem::create_directories(vm.config_dir(), mec);
                         std::ofstream(vm.config_dir() / "macos") << macos << "\n";
                     }
+                    // Until --repair sets up Hermit's account, vm/start refuses it at once (no 10-minute guest wait).
+                    std::filesystem::create_directories(vm.config_dir(), mec);
+                    std::ofstream(vm.needs_repair()) << "";
                     json result = register_checked(name, dir);
                     std::error_code ec;
+                    if (!result.value("ok", false)) std::filesystem::remove(vm.needs_repair(), ec);
                     if (in_place && !result.value("ok", false)) std::filesystem::remove(wsm::runtime::in_place_mark(vm), ec);
                     return wsm::http::json_response(200, result);
                 })](const HttpRequest& req, const json& j) {
@@ -1173,6 +1178,9 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         // An unfinished storage move: macOS must not start on half-moved files.
         if (const auto why = wsm::runtime::move_block_reason(std::filesystem::path(ctx.root)); !why.empty())
             return wsm::http::json_response(409, json{{"ok", false}, {"error", why}});
+        std::error_code ec;
+        if (const auto vm = ctx.runtime.current(); std::filesystem::exists(vm.needs_repair(), ec))
+            return wsm::http::json_response(409, json{{"ok", false}, {"error", vm.name + " was imported and needs one repair first: run hmt --repair " + vm.name}});
         return start(req, j);
     }, kDefault, true, false});
 

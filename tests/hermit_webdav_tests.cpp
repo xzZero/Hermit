@@ -1,4 +1,5 @@
 // WebDAV share policy (TD-06) and atomic PUT (TD-22).
+#include "wsm/runtime_storage.hpp"
 #include "wsm/share_policy.hpp"
 #include "wsm/webdav_server.hpp"
 
@@ -155,6 +156,61 @@ int main() {
     { std::ofstream(tmpA / "doc.txt.hermit-put-0123456789abcdef.tmp") << "left over"; }
     const auto listing = req("PROPFIND", "/t/T/", "Depth: 1");
     CHECK(listing.find("doc.txt<") != std::string::npos && listing.find(".hermit-put-") == std::string::npos);
+
+    // L-113: a shared folder deeper than MAX_PATH (a node_modules tree) works for every method.
+    // This test program has no longPathAware manifest, as on a PC where the policy is off, so
+    // only extended-length paths reach these files; the test itself uses them to check.
+    {
+        const auto ext = [](const fs::path& p) { return fs::path(L"\\\\?\\" + fs::absolute(p).wstring()); };
+        const std::string seg = "deep-folder-" + std::string(40, 'x');
+        std::string rel;
+        fs::path deep = tmpA;
+        for (int i = 0; i < 6; ++i) {
+            rel += "/" + seg + std::to_string(i);
+            deep /= seg + std::to_string(i);
+        }
+        CHECK(deep.wstring().size() > MAX_PATH);
+        CHECK(fs::create_directories(ext(deep)));
+        { std::ofstream(ext(deep / "old.txt")) << "old"; }
+        CHECK(status(put("/t/T" + rel + "/new.txt", "long")) == 201 && slurp(ext(deep / "new.txt")) == "long");
+        CHECK(status(put("/t/T" + rel + "/new.txt", "longer")) == 204 && slurp(ext(deep / "new.txt")) == "longer");
+        const auto got = req("GET", "/t/T" + rel + "/old.txt");
+        CHECK(status(got) == 200 && got.size() >= 3 && got.substr(got.size() - 3) == "old");
+        const auto list = req("PROPFIND", "/t/T" + rel + "/", "Depth: 1");
+        CHECK(status(list) == 207 && list.find("old.txt<") != std::string::npos && list.find("new.txt<") != std::string::npos);
+        CHECK(status(req("MKCOL", "/t/T" + rel + "/sub")) == 201 && fs::is_directory(ext(deep / "sub")));
+        CHECK(status(req("COPY", "/t/T" + rel + "/old.txt", "Destination: /t/T" + rel + "/sub/copy.txt")) == 201 &&
+              slurp(ext(deep / "sub" / "copy.txt")) == "old");
+        CHECK(status(req("MOVE", "/t/T" + rel + "/new.txt", "Destination: /t/T" + rel + "/sub/moved.txt")) == 201 &&
+              slurp(ext(deep / "sub" / "moved.txt")) == "longer" && !fs::exists(ext(deep / "new.txt")));
+        CHECK(status(req("DELETE", "/t/T" + rel + "/sub/")) == 204 && !fs::exists(ext(deep / "sub")));
+        CHECK(status(req("GET", "/t/R" + rel + "/old.txt")) == 404);   // still only inside its own share
+        // Security review round 9: \\?\ skips Win32's normalization, so every check must still
+        // see the canonical path. A protected folder and a junction off the share, both deep:
+        CHECK(fs::create_directories(ext(deep / "Protected" / "config")));
+        { std::ofstream(ext(deep / "Protected" / "config" / "api-token")) << "secret"; }
+        server.set_protected_paths({deep / "Protected"});
+        CHECK(status(req("GET", "/t/T" + rel + "/Protected/config/api-token")) == 403);
+        CHECK(status(req("GET", "/t/T" + rel + "/PROTECTED/Config/API-TOKEN")) == 403);           // case
+        CHECK(status(req("GET", "/t/T" + rel + "/Protected./config/api-token")) == 403);          // Win32 trailing dot
+        CHECK(status(req("GET", "/t/T" + rel + "/Protected%20/config/api-token")) == 403);        // Win32 trailing space
+        CHECK(status(req("GET", "/t/T" + rel + "/x/%2e%2e/Protected/config/api-token")) == 404);  // ".." never maps
+        CHECK(status(req("GET", "/t/T" + rel + "/./Protected/config/api-token")) == 404);         // nor "."
+        CHECK(status(req("GET", "/t/T" + rel + "/Protected/config/api-token:$DATA")) == 404);     // no ':' (streams)
+        CHECK(status(put("/t/T" + rel + "/Protected/config/new.txt", "x")) == 403 &&
+              !fs::exists(ext(deep / "Protected" / "config" / "new.txt")));
+        CHECK(status(req("DELETE", "/t/T" + rel + "/Protected/")) == 403 && fs::exists(ext(deep / "Protected")));
+        CHECK(status(req("DELETE", "/t/T" + rel.substr(0, rel.find('/', 1)) + "/")) == 403);        // a folder above it
+        CHECK(status(req("PROPFIND", "/t/T" + rel + "/Protected/", "Depth: 1")) == 403);
+        server.set_protected_paths({});
+        CHECK(fs::create_directories(ext(deep / "off-share")));
+        CHECK(wsm::runtime::make_junction(ext(deep / "off-share"), tmpB));   // R's folder, outside T
+        CHECK(status(req("GET", "/t/T" + rel + "/off-share/keep.txt")) == 403);
+        CHECK(status(put("/t/T" + rel + "/off-share/x.txt", "x")) == 403 && !fs::exists(tmpB / "x.txt"));
+        CHECK(status(req("PROPFIND", "/t/T" + rel + "/off-share/", "Depth: 1")) == 403);
+        CHECK(RemoveDirectoryW(ext(deep / "off-share").c_str()));   // the link only
+        fs::remove_all(ext(tmpA / (seg + "0")));
+    }
 
     // H5: the Hermit root, secrets and autostart folders are never served, for reads or writes,
     // whatever the drive choices; nor is anything a junction reaches outside the drive.
