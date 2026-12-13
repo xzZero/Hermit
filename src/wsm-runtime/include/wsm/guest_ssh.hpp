@@ -1,6 +1,7 @@
 #pragma once
 // How host tools reach the guest's sshd (P2): the ssh.exe path, the guest key, the pinned host
 // key file and the port, plus the ssh options and Windows command-line quoting for CreateProcessW.
+#include "wsm/guest_privileged.hpp"
 #include "wsm/product.hpp"
 #include "wsm/ssh_port.hpp"
 #include "wsm/ssh_private_key.hpp"
@@ -19,6 +20,8 @@ struct GuestSsh {
     std::filesystem::path key;          // empty: no guest key
     std::filesystem::path known_hosts;  // pinned guest host key, under kGuestHostKeyAlias
     int port = wsm::product::kSshDefaultPort;
+    std::wstring login = L"wsm@127.0.0.1";   // root_login() for root commands (guest_privileged.hpp)
+    bool as_root = false;   // run_guest_setup/run_guest_script: the script runs as root (root_command)
 };
 
 // known_hosts is P1 E3's pinned file; setup forgets it when the VM is re-created (TD-12).
@@ -28,6 +31,15 @@ inline GuestSsh guest_ssh_for_root(const std::string& root) {
     g.key = ssh_private_key_path(root);
     g.known_hosts = guest_known_hosts(root);
     g.port = runtime_ssh_port(root);
+    return g;
+}
+
+// The same guest, for a script that runs as root: over Hermit's privileged login when it is ready.
+inline GuestSsh guest_root_ssh_for_root(const std::string& root) {
+    GuestSsh g = guest_ssh_for_root(root);
+    const std::string login = root_login(root);
+    g.login.assign(login.begin(), login.end());
+    g.as_root = true;
     return g;
 }
 

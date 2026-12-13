@@ -71,6 +71,9 @@ struct WsmdContext {
     std::function<void(const KeyboardMap&)> apply_keyboard;
     // B-6: gives a saved [input] scrollDirection (true = natural) to the wheel path at once. Empty = nothing applied (tests).
     std::function<void(bool)> apply_scroll;
+    // 0.3.2: sets [user] passwordlessSudo in macOS (WindowStreamer::apply_wsm_sudo): 1 set, 0 macOS
+    // not connected (set at its next start), -1 failed. Empty = nothing applied (tests).
+    std::function<int(bool)> apply_wsm_sudo;
     // B-5: one HMP command on the running QEMU (manual port rules). Empty = runtime_hmp(runtime). Tests set it.
     Hmp hmp;
     // B-5: whether a rule's host port is free on Windows. Empty = port_rule_free. Tests set it.

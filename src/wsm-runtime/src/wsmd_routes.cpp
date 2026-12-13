@@ -19,6 +19,7 @@
 #include "wsm/file_access.hpp"
 #include "wsm/host_probe.hpp"
 #include "wsm/git_credential.hpp"
+#include "wsm/guest_privileged.hpp"
 #include "wsm/guest_setup.hpp"
 #include "wsm/guest_ssh.hpp"
 #include "wsm/http_message.hpp"
@@ -1196,7 +1197,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         HttpResponse resp;
         // A real OS shutdown first: macOS's normal "quit apps" shutdown waits forever on an
         // unsaved-document dialog nobody can see, and then the runtime gets powered off.
-        if (ctx.streamer.watching()) ctx.streamer.quick("sudo shutdown -h now", nullptr, 5000);
+        if (ctx.streamer.watching()) ctx.streamer.quick_root("shutdown -h now", nullptr, 5000);
         std::string e; bool ok = ctx.runtime.shutdown(e);
         resp = http_response(ok ? 200 : 500, ok ? "OK" : "Internal Server Error", ok ? "{\"ok\":true,\"state\":\"stopped\"}" : "{\"ok\":false,\"error\":\"" + json_escape_str(e) + "\"}");
         return resp;
@@ -1387,7 +1388,8 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         values.update(json{{"automount.enabled", cfg.automount_enabled}, {"interop.enabled", cfg.interop_enabled},
                         {"interop.appendWindowsPath", cfg.interop_append_windows_path},
                         {"network.localhostForwarding", cfg.network_localhost_forwarding}, {"network.excludePorts", ports},
-                        {"user.default", cfg.user_default}, {"proxy.mode", cfg.proxy_mode},
+                        {"user.default", cfg.user_default}, {"user.passwordlessSudo", cfg.user_passwordless_sudo},
+                        {"proxy.mode", cfg.proxy_mode},
                         {"proxy.server", cfg.proxy_server}, {"proxy.bypass", cfg.proxy_bypass},
                         {"resources.maxDiskSize", cfg.max_disk_bytes % (1ull << 40) == 0
                                                       ? std::to_string(cfg.max_disk_bytes >> 40) + "T"
@@ -1398,6 +1400,9 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             {"keyboard_map", keyboard_map},
             {"interop_allow", cfg.interop_allow},
             {"warnings", cfg.warnings},
+            // 0.3.2: false until hermitd has checked Hermit's own login in macOS; until then
+            // user.passwordlessSudo cannot be turned off ("needs one repair").
+            {"privileged_login", privileged_login_ready(ctx.root)},
             {"applies", applies}});
     }, kDefault, true, false});
 
@@ -1447,6 +1452,16 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         const json& v = j["value"];
         const std::string value = v.is_boolean() ? (v.get<bool>() ? "true" : "false") : v.is_string() ? v.get<std::string>() : std::string("\x01");
         if (const auto why = hermit_config_value_error(key, value); !why.empty()) return fail(400, key + ": " + why);
+        // 0.3.2: the macOS user keeps passwordless sudo until Hermit's own login works, so Hermit
+        // never loses its way in. Set in macOS first; the file changes only when that worked.
+        if (key == "user.passwordlessSudo") {
+            const bool on = value == "true";
+            if (!on && !privileged_login_ready(ctx.root))
+                return fail(409, "Needs one repair: Hermit's own login does not work in this macOS yet. Start macOS once "
+                                 "with this Hermit version; if this stays, run hmt --repair " + ctx.runtime.current().name + " once.");
+            if (ctx.apply_wsm_sudo && ctx.apply_wsm_sudo(on) < 0)
+                return fail(500, "macOS did not take the change. Your setting is unchanged; see the log on the Developer page.");
+        }
         const auto path = hermit_config_path();
         std::string text;
         if (!read_hermitconfig(path, text)) return fail(500, "Hermit can't read " + path_utf8(path) + ".");
@@ -1596,6 +1611,12 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         if (!ctx.streamer.watching()) return -1;
         return ctx.streamer.guest_exec(command, out, 20000);
     };
+    // The same for a root command (0.3.2: over Hermit's privileged login).
+    const auto guest_root_command = [&ctx](const std::string& command, std::string* out) {
+        if (ctx.guest_command) return ctx.guest_command(command, out);
+        if (!ctx.streamer.watching()) return -1;
+        return ctx.streamer.root_exec(command, out, 20000);
+    };
     r.add({"GET", "/api/settings/file-access", [&ctx, guest_command](const HttpRequest& req, const json& j) {
         std::vector<std::string> names;
         if (ctx.share.enabled())
@@ -1605,11 +1626,11 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         return wsm::http::json_response(200, json{{"state", file_access_state(rc, out)}, {"steps", file_access_steps(true)}});
     }, 30s, false, false});
 
-    r.add({"POST", "/api/settings/file-access/open", [&ctx, guest_command](const HttpRequest& req, const json& j) {
+    r.add({"POST", "/api/settings/file-access/open", [&ctx, guest_root_command](const HttpRequest& req, const json& j) {
         // {"enable": false} only changes the steps shown ("turn off"); the pane is the same.
         const bool enable = !j.is_object() || !j.contains("enable") || !j["enable"].is_boolean() || j["enable"].get<bool>();
         std::string out;
-        const int rc = guest_command(file_access_open_command(), &out);
+        const int rc = guest_root_command(file_access_open_command(), &out);
         if (rc == -1) return wsm::http::json_response(409, json{{"ok", false}, {"error", "Start macOS first."}});
         if (rc != 0) return wsm::http::json_response(500, json{{"ok", false}, {"error", "macOS didn't open System Settings."}});
         return wsm::http::json_response(200, json{{"ok", true}, {"steps", file_access_steps(enable)}});
@@ -1847,7 +1868,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         std::string upd_err;
         if (ctx.provisioner.busy() || ctx.installer.busy()) upd_err = "Wait until setup or the app installation has finished.";
         if (upd_err.empty() && ctx.runtime.status().pid) {
-            if (ctx.streamer.watching()) ctx.streamer.quick("sudo shutdown -h now", nullptr, 5000);
+            if (ctx.streamer.watching()) ctx.streamer.quick_root("shutdown -h now", nullptr, 5000);
             if (!ctx.runtime.shutdown(upd_err) && upd_err.empty()) upd_err = "macOS didn't shut down.";
         }
         if (upd_err.empty() && ctx.updater.install(upd_err)) resp = http_response(200, "OK", "{\"ok\":true}");
@@ -2077,7 +2098,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
                 gone.bundle_path.size() > 18 && gone.bundle_path.find('\'') == std::string::npos) {
                 std::string b = gone.bundle_path;
                 std::thread([&ctx, b] {
-                    ctx.streamer.quick("pkill -f '" + b + "/Contents/MacOS/'; sudo rm -rf '" + b + "'", nullptr, 60000);
+                    ctx.streamer.quick_root("pkill -f '" + b + "/Contents/MacOS/'; rm -rf '" + b + "'", nullptr, 60000);
                 }).detach();
             }
             std::error_code rec;
@@ -2403,7 +2424,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
             };
             int rc = -1;
             if (ctx.guest_script) rc = ctx.guest_script(in, kDevtoolsTimeoutMs, on_line);
-            else if (ctx.streamer.watching()) rc = run_guest_script(guest_ssh_for_root(ctx.root), in, kDevtoolsTimeoutMs, on_line);
+            else if (ctx.streamer.watching()) rc = run_guest_script(guest_root_ssh_for_root(ctx.root), in, kDevtoolsTimeoutMs, on_line);
             if (rc == -1) return {{"ok", false}, {"error", "Start macOS first."}};
             if (rc == kGuestScriptTimedOut)   // L-405: ssh is cut, but softwareupdate in macOS goes on
                 return {{"ok", false}, {"error", "The developer tools install took longer than 3 hours, so Hermit stopped waiting. "

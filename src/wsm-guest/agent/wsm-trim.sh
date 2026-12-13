@@ -1,6 +1,7 @@
 #!/bin/zsh
 # Runtime profile: gives the machine to the user's apps, not to macOS.
-# Runs inside the runtime (as the runtime user, passwordless sudo). Idempotent and versioned:
+# Runs inside the runtime as root (hermitd's privileged login, 0.3.2; HERMIT_USER names the
+# runtime user, whose own preferences are written as that user). Idempotent and versioned:
 # services are disabled persistently (launchd override database on the Data volume) and stopped
 # now. Nothing on the sealed system volume is touched.
 #
@@ -9,7 +10,11 @@
 # keychain/security, WindowServer/Dock/Finder (the session), wallpaper (WSM's flat backdrop).
 VERSION=10
 STAMP=/Library/WSM/trim-version
-U=$(id -u)
+U=$(id -u "${HERMIT_USER:-wsm}")
+# A preference domain that is not a file path (/Library/...) is the runtime user's own: write it
+# as that user, not into root's preferences. The "sudo -n defaults" calls run /usr/bin/defaults as root.
+as_user() { if [ "$(id -u)" = 0 ]; then sudo -n -u "${HERMIT_USER:-wsm}" -H "$@"; else "$@"; fi; }
+defaults() { case ${2-} in /*) /usr/bin/defaults "$@" ;; *) as_user /usr/bin/defaults "$@" ;; esac; }
 # Keep the Dock out of captured application pixels, including runtimes already trimmed.
 if [[ "$(defaults read com.apple.dock autohide 2>/dev/null)" != 1 ||
       "$(defaults read com.apple.dock autohide-delay 2>/dev/null)" != 86400 ]]; then

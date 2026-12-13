@@ -1,5 +1,6 @@
 #!/bin/zsh
-# Runs inside the macOS runtime (as the runtime user, passwordless sudo). Installs whatever Mac
+# Runs inside the macOS runtime as root (hermitd's privileged login, 0.3.2; HOME and HERMIT_USER
+# name the runtime user, whose own steps run through as_user). Installs whatever Mac
 # software is in <file>: .dmg (any layout, license prompts accepted), .pkg/.mpkg, .zip, .tar(.gz),
 # or an .app bundle. Installing inside macOS keeps code signatures, symlinks and xattrs intact.
 #
@@ -10,7 +11,6 @@
 # Progress/errors go to stderr as "STAGE <text>" / "ERROR <text>".
 setopt NULL_GLOB
 f="$1"; icons="${2:-$HOME/Library/Caches/Hermit/icons}"
-mkdir -p "$icons"
 work=$(mktemp -d /tmp/wsm-install.XXXXXX)
 marker="$work/.marker"; touch "$marker"; sleep 1
 mounts=()
@@ -27,6 +27,9 @@ typeset -a installed
 # PIPE and HUP; writes just fail and the install, Xcode's first launch included, runs to its end.
 # xcodebuild's own output goes to /dev/null (the host reads only STAGE/ERROR/APP lines).
 trap '' PIPE HUP
+# The runtime user's own steps (its Launch Services, its icons, its Xcode downloads): as that user
+# when this runs as root; the "sudo" calls below then simply run as root.
+as_user() { if [ "$(id -u)" = 0 ]; then sudo -n -u "${HERMIT_USER:-wsm}" -H "$@"; else "$@"; fi; }
 # Xcode: select it, allow debugging, and, only with the licence consent, accept the licence and
 # install the first-launch components now (otherwise the first open shows a licence sheet and an
 # "Install additional components" prompt, which sat behind other windows or ended with Xcode
@@ -44,7 +47,7 @@ xcode_first_launch() {
         sudo "$dev/usr/bin/xcodebuild" -runFirstLaunch >/dev/null 2>&1 || true
         if [ "${WSM_XCODE_IOS-}" = 1 ]; then
             stage "Downloading the iOS platform for Xcode (several GB)"
-            "$dev/usr/bin/xcodebuild" -downloadPlatform iOS -architectureVariant universal >/dev/null 2>&1 || stage "The iOS platform download failed; run: xcodebuild -downloadPlatform iOS -architectureVariant universal"
+            as_user "$dev/usr/bin/xcodebuild" -downloadPlatform iOS -architectureVariant universal >/dev/null 2>&1 || stage "The iOS platform download failed; run: xcodebuild -downloadPlatform iOS -architectureVariant universal"
         fi
     else
         stage "Xcode is installed. Open it once in macOS to accept its licence."
@@ -65,6 +68,7 @@ intel_runnable() {
     return 1
 }
 # <<< sh-testable
+as_user mkdir -p "$icons"
 
 # Make an installed app launchable in the runtime. Apps "appeared but never opened" when:
 #  - quarantine flags survived (Gatekeeper then blocks the first open with a hidden prompt),
@@ -95,7 +99,7 @@ fixup_app() {
     fi
     [[ "$bid" == com.apple.dt.Xcode ]] && xcode_first_launch "$a"
     # Register with Launch Services so `open -b <id>` finds it at once.
-    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$a" >/dev/null 2>&1 &!
+    as_user /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$a" >/dev/null 2>&1 &!
     return 0
 }
 
@@ -176,7 +180,7 @@ handle_file() {
 
 if [[ "$f" == --builtin ]]; then
     # An app that ships with macOS (Safari, TextEdit, …): nothing to copy, just report it.
-    a="$2"; icons="${3:-$HOME/Library/Caches/Hermit/icons}"; mkdir -p "$icons"
+    a="$2"; icons="${3:-$HOME/Library/Caches/Hermit/icons}"; as_user mkdir -p "$icons"
     [[ "$a" == /Applications/*.app || "$a" == /System/Applications/*.app || "$a" == /System/Applications/Utilities/*.app || "$a" == /System/Library/CoreServices/Finder.app ]] \
         || fail "that isn't a built-in Mac app"
     [[ -d "$a" ]] || fail "${a:t:r} isn't part of this macOS"
@@ -213,7 +217,7 @@ for a in ${runnable}; do
         /usr/bin/sips -s format png "$a/Contents/Resources/$iconfile" --out "$png" >/dev/null 2>&1 || true
     # Fall back to Finder's icon for apps using asset catalogs.
     if [[ ! -s "$png" ]]; then
-    osascript -l JavaScript - "$a" "$png" >/dev/null 2>&1 <<'JXA' &
+    as_user osascript -l JavaScript - "$a" "$png" >/dev/null 2>&1 <<'JXA' &
 ObjC.import('AppKit');
 function run(argv) {
   var img = $.NSWorkspace.sharedWorkspace.iconForFile(argv[0]);

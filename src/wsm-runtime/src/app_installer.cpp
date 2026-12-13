@@ -320,7 +320,8 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
     struct Found { std::string id, name, ver, app, png; };
     std::vector<Found> found;
     std::string last_error;
-    int rc = streamer_.guest_exec(
+    // 0.3.2: as root, over Hermit's privileged login; the script runs its user steps as the macOS user.
+    int rc = streamer_.root_exec(
         install_cmd,
         nullptr, kAppInstallTimeoutMs,   // Xcode: unpacking a .xip, ditto and its first-launch setup
         [&](const std::string& line) {

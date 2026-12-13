@@ -1,5 +1,6 @@
 #!/bin/sh
-# Hermit guest helpers (P2 C2). hermitd runs this as the runtime user with "sh -s": the host sends
+# Hermit guest helpers (P2 C2). hermitd runs this as root (its privileged login, 0.3.2; HOME is the
+# runtime user's, and that user's own files are given back to it) with "sh -s": the host sends
 # the variables below, the payload functions and then this script on stdin, so no secret is in
 # any command line. Idempotent: running it again only updates what changed.
 #
@@ -21,6 +22,8 @@
 set -u
 root=${HERMIT_TEST_ROOT-}
 sudo=${HERMIT_SUDO-sudo -n}
+# Files in the runtime user's home stay that user's (this runs as root; not under HERMIT_TEST_ROOT).
+give_user() { [ -n "$root" ] || [ "$(id -u)" != 0 ] || chown "${HERMIT_USER:-wsm}:staff" "$@"; }
 mounts=/Users/wsm/Windows   # where the WebDAV share is mounted; each share is a folder in it
 bin=$root/usr/local/hermit/bin
 shims=$root/usr/local/hermit/interop
@@ -87,11 +90,12 @@ printf '%s\n' "$names" | while IFS= read -r name; do
 done || exit 1
 
 # The host's scratch folder in the guest.
-mkdir -p "$root$HOME/Library/Caches/Hermit" || exit 1
+mkdir -p "$root$HOME/Library/Caches/Hermit" && give_user "$root$HOME/Library/Caches/Hermit" || exit 1
 
 # The guest's interop token: readable by the runtime user only.
-mkdir -p "$root$HOME/.hermit" && chmod 700 "$root$HOME/.hermit" || exit 1
-(umask 077 && printf '%s\n' "$HERMIT_TOKEN" > "$root$HOME/.hermit/interop-token") || exit 1
+mkdir -p "$root$HOME/.hermit" && chmod 700 "$root$HOME/.hermit" && give_user "$root$HOME/.hermit" || exit 1
+(umask 077 && printf '%s\n' "$HERMIT_TOKEN" > "$root$HOME/.hermit/interop-token") &&
+    give_user "$root$HOME/.hermit/interop-token" || exit 1
 
 # Git credential sharing (P4 E3), off by default. On: the helper is installed and ~/.gitconfig
 # ends with exactly one marked block naming it (by full path: a non-login ssh PATH lacks
@@ -115,6 +119,7 @@ if [ "${HERMIT_GIT_CREDENTIALS-}" = true ]; then
     # record the original ending if a user reports the extra newline.
     if [ -s "$gitconfig" ] && [ -n "$(tail -c 1 "$gitconfig")" ]; then echo >> "$gitconfig" || exit 1; fi
     printf '# >>> hermit >>>\n[credential]\n\thelper =\n\thelper = %s\n# <<< hermit <<<\n' "$git_helper" >> "$gitconfig" || exit 1
+    give_user "$gitconfig" || exit 1
 else
     $sudo rm -f "$root$git_helper"
 fi

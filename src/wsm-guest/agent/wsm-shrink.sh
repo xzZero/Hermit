@@ -1,5 +1,6 @@
 #!/bin/zsh
-# Makes the runtime's disk image small. Runs inside macOS (runtime user, passwordless sudo).
+# Makes the runtime's disk image small. Runs inside macOS as root (hermitd's privileged login, 0.3.2;
+# HOME is the runtime user's).
 # 1. Deletes what a hidden runtime never needs: installer leftovers, downloaded AI/Siri models,
 #    aerial wallpapers, caches, old logs, swap/sleep images.
 # 2. Fills the free space with zeros and deletes that file again. QEMU runs the disk with

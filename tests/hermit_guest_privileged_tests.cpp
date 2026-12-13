@@ -4,6 +4,7 @@
 #include "wsm/file_access.hpp"
 #include "wsm/guest_clock.hpp"
 #include "wsm/guest_privileged.hpp"
+#include "wsm/guest_ssh.hpp"
 #include "wsm/runtime_desktop.hpp"
 
 #include <windows.h>
