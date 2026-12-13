@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.2 (unreleased)
+
+User notes: [docs/release/0.3.2-notes.md](docs/release/0.3.2-notes.md).
+
+### Fixes
+
+- Keyboard: Volume Up and Volume Down work in macOS. QEMU's USB keyboard sent them on the
+  keyboard page (0x80/0x81), which macOS ignores; the new `qemu-hid-consumer-volume.patch` gives
+  it a second HID interface, Consumer Control, that sends Volume Increment/Decrement. The boot
+  keyboard interface keeps its descriptors and reports. QEMU is re-pinned.
+
 ## 0.3.1 (unreleased)
 
 User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).

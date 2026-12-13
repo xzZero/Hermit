@@ -57,8 +57,10 @@ and packaging/build-release.ps1 accepts. Since 0.3.0 that pin is a runner pin
 (49053726731, 49054384725) with every patch above; after a comment-only change to
 qemu-usbdk-backend.patch, two more runs (49061783750, 49061786783) built it bit-identical
 (stripped 138e2ecf6dde1e1775375200c5f41276b47657ed907feaa3f8a29fe035f2a1fd). Since 0.3.1, with
-qemu-hid-fkeys.patch, two runs (49078268412, 49078278558) built it bit-identical, stripped
-c445ac571cfd4e067a8dbd50bae7cb5adc9b8664e8cc5520fa19a995d196b28e.
+qemu-hid-fkeys.patch, two runs (49078268412, 49078278558) built it bit-identical (stripped
+c445ac571cfd4e067a8dbd50bae7cb5adc9b8664e8cc5520fa19a995d196b28e). Since 0.3.2, with
+qemu-hid-consumer-volume.patch, two runs (49086942197, 49086944285) built it bit-identical,
+stripped 16ee9f4ab1dd5bc056bcade3bff4ea84fe15135a9c0ccb203497a459a16044d3.
 
 reims-ctl (cargo install from reims-vgpu 3731afd): reims-ctl-windows-arm64-tcg.patch
 (Windows on arm64 runs the x86-64 guest on TCG; REIMS_ACCEL=tcg asks for TCG anywhere).
