@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.1 (unreleased)
+## 0.3.1
 
 User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
 
@@ -31,7 +31,7 @@ User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
   folder; a successful repair (or unregister) removes it. While it is there, `/api/vm/start`
   answers 409 at once, so `hmt <command>` fails with the repair hint instead of a 10-minute wait.
 
-## 0.3.0 (unreleased)
+## 0.3.0
 
 First Hermit release: a fork of WSM 0.2.6 that runs macOS in QEMU with WHPX and shows Mac apps
 in their own Windows windows. User notes: [docs/release/0.3.0-notes.md](docs/release/0.3.0-notes.md).
