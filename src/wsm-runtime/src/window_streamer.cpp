@@ -909,10 +909,11 @@ void WindowStreamer::start() {
 
 void WindowStreamer::stop() {
     {
-        // The shared shell: quick() publishes and clears it under handle_mu_ (it may run before start()).
+        // Both guest shells: quick_on() publishes and clears them under handle_mu_ (it may run before start()).
         std::lock_guard<std::mutex> lock(handle_mu_);
         stopped_.store(true);
-        if (sh_.proc) TerminateProcess(static_cast<HANDLE>(sh_.proc), 0);
+        for (Shell* sh : {&sh_, &root_sh_})
+            if (sh->proc) TerminateProcess(static_cast<HANDLE>(sh->proc), 0);
     }
     if (!running_.exchange(false)) return;
     {
@@ -923,7 +924,6 @@ void WindowStreamer::stop() {
             shutdown(static_cast<SOCKET>(sock), SD_BOTH);
     }
     in_cv_.notify_all();
-    if (root_sh_.proc) TerminateProcess(static_cast<HANDLE>(root_sh_.proc), 0);
     if (vnc_thread_.joinable()) vnc_thread_.join();
     if (watch_thread_.joinable()) watch_thread_.join();
     if (capture_thread_.joinable()) capture_thread_.join();
