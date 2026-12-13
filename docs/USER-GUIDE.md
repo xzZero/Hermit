@@ -291,7 +291,7 @@ If another WSM-based app already made a macOS VM, Hermit can use its folder wher
    hmt --import-in-place my-mac D:\VMs\my-mac
    ```
 
-5. Set up Hermit's macOS account in it. This starts macOS and takes about 10 minutes. Until it is done, `hmt` commands for this instance get no answer.
+5. Set up Hermit's macOS account in it. This starts macOS and takes about 10 minutes. Until it is done, starting macOS in this instance stops at once with a message that asks for this repair.
 
    ```
    hmt --repair my-mac
