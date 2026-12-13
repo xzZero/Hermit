@@ -215,6 +215,8 @@ try {
     $br = Get-Content -LiteralPath (Join-Path $packaging 'build-release.ps1') -Raw
     Check 'the release stages exactly the five programs' (
         $br -match "foreach \(\`$exe in 'hermitdbg.exe', 'hermitd.exe', 'HermitManager.exe', 'hermitlaunch.exe', 'hmt.exe'\) \{")
+    # Release run 49060728780: build/qemu-reims also holds lib\libfdt.a; only bin\ and share\ are staged.
+    Check 'the release stages only QEMU''s bin and share folders' ($br -match "foreach \(\`$d in 'bin', 'share'\) \{ Copy-Dir \(Join-Path \`$qemu \`$d\)")
 
     # release-local.ps1 configures with the checked -Version as WSM_VERSION_LABEL, so hmt --version,
     # hermitd, /api/health and the Manager show the installer's version (e.g. 0.1.0-beta.1).
