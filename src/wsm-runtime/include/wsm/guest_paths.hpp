@@ -61,7 +61,7 @@ inline std::optional<std::wstring> wide(const std::string& s) {
 
 // The message for a path outside every share (C1, C3, hmtpath.sh says the same).
 inline std::string not_shared_message(const std::string& path) {
-    return path + " is not shared with macOS; add it in Hermit Settings > Sharing";
+    return path + " is not shared with macOS; add it in Hermit Settings > Storage > Shared folders";
 }
 
 // "name<TAB>Windows root" lines: the share table C2 installs as /usr/local/hermit/shares for

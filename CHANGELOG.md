@@ -13,9 +13,17 @@ User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
 
 ### Security
 
-- Updates install only on the user's click: the installer is downloaded from the release, checked
-  against the release's `SHA256SUMS-<version>.txt` (a mismatch deletes it unrun) and runs
-  interactively. Silent automatic installs and the winget path are removed.
+- Updates install only on the user's click. `SHA256SUMS-<version>.txt` must carry a valid Ed25519
+  signature (`SHA256SUMS-<version>.txt.sig`, made by the release workflow's `release-signing`
+  job) from the release key built into Hermit, and the installer must match its checksum; else
+  nothing runs and the download is deleted. The installer then runs interactively, started
+  directly (no command shell). Silent automatic installs and the winget path are removed.
+
+### Build
+
+- `qemu-usbdk-backend.patch` has neutral wording in its one code comment. The QEMU built with it
+  is bit-identical to the 0.3.0 pin (two runner builds); only the patch's SHA-256 in
+  `packaging/qemu-manifest.json` and the GPL source bundle change.
 
 ## 0.3.0 (unreleased)
 
