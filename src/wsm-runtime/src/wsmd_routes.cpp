@@ -1489,7 +1489,7 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         if (key == "input.scrollDirection" && ctx.apply_scroll) ctx.apply_scroll(value == "natural");   // B-6, at once
         return wsm::http::json_response(200, json{{"ok", true}, {"applies", find_settable_key(key)->now ? "now" : "restart"},
                                                   {"capture_turned_on", capture_turned_on}});
-    }, kDefault, true, false});
+    }, 60s, true, false});   // user.passwordlessSudo waits for macOS (up to 50 s on a busy guest)
 
     // B-5: manual port rules ([ports] rules). Every change holds port_rules_mutex(), so it never
     // interleaves with hermitd applying the rules to a new QEMU (wsmd's supervise loop). A new rule

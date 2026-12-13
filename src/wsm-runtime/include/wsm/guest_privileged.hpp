@@ -26,10 +26,11 @@ inline constexpr const char* kRuntimeUser = "wsm";
 // A command run as root, through sudo, in a clean environment: env -i with a fixed PATH, root's
 // own HOME and zsh -f, so no file of the macOS user is read (~/.zshenv, ZDOTDIR; review H-27.1).
 // HERMIT_USER and HERMIT_HOME name that user for the guest scripts' steps that act on its files:
-// those run as the user (as_user), never as root.
+// those run as the user (as_user), never as root. SUDO_USER is the SSH login (expanded by the login
+// shell before sudo; env -i drops sudo's own): hermit-privileged.sh's lock-out guard reads it.
 inline std::string root_command(const std::string& command) {
     return "sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/root LANG=en_US.UTF-8 "
-           "HERMIT_USER=wsm HERMIT_HOME=/Users/wsm /bin/zsh -f -c " + guest_shell_quote(command);
+           "HERMIT_USER=wsm HERMIT_HOME=/Users/wsm SUDO_USER=$(/usr/bin/id -un) /bin/zsh -f -c " + guest_shell_quote(command);
 }
 
 // A root script sent on stdin and read whole before it runs ($0 = name), so root never runs a file
