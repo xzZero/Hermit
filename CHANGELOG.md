@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.1 (unreleased)
+
+### Build
+
+- `qemu-usbdk-backend.patch` has neutral wording in its one code comment. The QEMU built with it
+  is bit-identical to the 0.3.0 pin (two runner builds); only the patch's SHA-256 in
+  `packaging/qemu-manifest.json` and the GPL source bundle change.
+
 ## 0.3.0 (unreleased)
 
 First Hermit release: a fork of WSM 0.2.6 that runs macOS in QEMU with WHPX and shows Mac apps

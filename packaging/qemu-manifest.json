@@ -1,13 +1,15 @@
 {
-  "comment": "The approved patched QEMU build (P3 M3.6-F ship gate). build-release.ps1 refuses any other qemu-system-x86_64.exe. Runner pin (Hermit 0.3.0): stripped_sha256 is the stripped qemu-system-x86_64.exe of two bit-identical qemu-build.yml runs on xzZero/Hermit main d45b63c (source_runs), built with every patch in \"patches\", including the WHPX reset-state (L-224) and UsbDk (L-1104) patches, recorded in runner_pin. files pins every other file build-release.ps1 stages from that build (after its exclusions), checked by qemu-gate.ps1 -QemuDir before llvm-strip; qemu-img.exe and reims-vgpu-compile.exe are pinned as built, before that strip (security review L1). Replaced the local pin 2215cb10 (two builds on the maintainer's PC with a toolchain outside scripts/msys2-clang64.lock), which a runner build cannot match.",
+  "comment": "The approved patched QEMU build (P3 M3.6-F ship gate). build-release.ps1 refuses any other qemu-system-x86_64.exe. Runner pin (Hermit 0.3.0): stripped_sha256 is the stripped qemu-system-x86_64.exe of two bit-identical qemu-build.yml runs on xzZero/Hermit main d45b63c (source_runs 49053726731, 49054384725), built with every patch in \"patches\", including the WHPX reset-state (L-224) and UsbDk (L-1104) patches, recorded in runner_pin. files pins every other file build-release.ps1 stages from that build (after its exclusions), checked by qemu-gate.ps1 -QemuDir before llvm-strip; qemu-img.exe and reims-vgpu-compile.exe are pinned as built, before that strip (security review L1). Replaced the local pin 2215cb10 (two builds on the maintainer's PC with a toolchain outside scripts/msys2-clang64.lock), which a runner build cannot match. 0.3.1: qemu-usbdk-backend.patch changed in one comment line only (neutral wording); two qemu-build.yml runs at 6eaec79 with it (source_runs 49061783750, 49061786783) built every file bit-identical to the pin, so runner_pin.patches and runner_pin.commit name that build.",
   "provenance": "runner",
   "source_runs": [
     "49053726731",
-    "49054384725"
+    "49054384725",
+    "49061783750",
+    "49061786783"
   ],
   "runner_pin": {
     "comment": "Two qemu-build.yml runs on windows-2022, same commit, scripts/msys2-clang64.lock toolchain, Rust and SOURCE_DATE_EPOCH from scripts/reims-pins.env: artifacts bit-identical (SHA256SUMS and every file). files_sha256 covers the 174 files of 'files' in qemu-gate.ps1's local-pin list format.",
-    "commit": "d45b63cb67d058f8f7fd13b34cc33e65c3b99ee6",
+    "commit": "6eaec794e1747d440769610caf46ec4541367140",
     "files_sha256": "db14106c39b3dc4e3f722690b780a6a6e58175c74628b3684db5637a5ac861cd",
     "patches": [
       {
@@ -32,7 +34,7 @@
       },
       {
         "name": "qemu-usbdk-backend.patch",
-        "sha256": "75e827ec730a876f46fe8d19cc1b904f4010a6272d8b89c4efdca1b2da619036"
+        "sha256": "23c88742c2d21593d683964eff3d7dec929703cbf250c7d0df972dd3d8616cdb"
       },
       {
         "name": "qemu-vnc-60hz-refresh.patch",

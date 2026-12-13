@@ -15,9 +15,6 @@ $private = @(
     '^docs/release/(0\.1|0\.2|alpha|beta)[^/]*$',
     '^AGENTS\.md$', '^CLAUDE\.md$'
 )
-# Allowed, with the reason. The QEMU patch is the hash-pinned corresponding source of the shipped
-# QEMU (packaging/qemu-manifest.json); changing a byte of it breaks the GPL source match.
-$allowed = @('^packaging/patches/qemu-usbdk-backend\.patch$')
 # Not source: build output, caches and fetched SDKs inside a checkout.
 $skipDirs = @('^\.git(/|$)', '^build/', '^dist/', '^cache/', '^runtime/', '^third_party/', '^toolchains/', '^out/', '/node_modules/')
 
@@ -27,7 +24,6 @@ foreach ($f in Get-ChildItem -LiteralPath $rootFull -Recurse -File -Force) {
     $rel = $f.FullName.Substring($rootFull.Length + 1).Replace('\', '/')
     if ($skipDirs | Where-Object { $rel -match $_ }) { continue }
     if ($private | Where-Object { $rel -match $_ }) { continue }
-    if ($allowed | Where-Object { $rel -match $_ }) { continue }
     if ($rx.IsMatch($rel)) { $hits.Add("path: $rel") }
     if ($f.Length -gt 20MB) { continue }
     $bytes = [IO.File]::ReadAllBytes($f.FullName)
