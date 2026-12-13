@@ -2,11 +2,19 @@
 
 ## 0.3.1 (unreleased)
 
+User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
+
 ### Build
 
 - `qemu-usbdk-backend.patch` has neutral wording in its one code comment. The QEMU built with it
   is bit-identical to the 0.3.0 pin (two runner builds); only the patch's SHA-256 in
   `packaging/qemu-manifest.json` and the GPL source bundle change.
+
+### Fixes
+
+- Keyboard: F13-F24 reach macOS as themselves (L-601). QEMU's USB keyboard mapped F13-F15 to
+  F17-F19 and dropped F16-F24 and Menu; the new `qemu-hid-fkeys.patch` corrects those 13 entries
+  of its key table, and QEMU is re-pinned. The Menu key is sent as the PC Application key.
 
 ## 0.3.0 (unreleased)
 
