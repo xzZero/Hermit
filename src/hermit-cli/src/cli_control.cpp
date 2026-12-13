@@ -5,6 +5,7 @@
 #include "wsm/guest_paths.hpp"
 #include "wsm/version.hpp"
 #include "wsm/vm_paths.hpp"
+#include "wsm/xcode_xip.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -423,15 +424,30 @@ int run_devtools(const std::string& token, uint16_t port, std::ostream& out, std
 
 int run_xcode_install(const Options& o, const std::string& token, uint16_t port, std::ostream& out, std::ostream& err,
                       std::chrono::milliseconds poll) {
+    // I-28.3: a .xip on another computer is refused before it is opened (that can send the
+    // user's Windows credentials to that host).
+    const std::string path = absolute_utf8(o.args.at(0));
+    if (wsm::runtime::is_network_path(path)) {
+        err << "hmt: That file is on another computer. Copy the .xip to a drive of this PC first.\n";
+        return 1;
+    }
     std::error_code ec;
     if (!std::filesystem::is_regular_file(std::filesystem::path(o.args.at(0)), ec)) {
         err << "hmt: " << to_utf8(o.args.at(0)) << " was not found.\n";
         return 1;
     }
-    const json body{{"path", absolute_utf8(o.args.at(0))}, {"accept_license", true}, {"ios_platform", true}, {"open_after", false}};
-    const auto started = call("POST", "/api/apps/install", token, port, 30000, err, body.dump());
-    if (!started) return 255;
-    const uint64_t job = started->value("job", 0ull);
+    // hermitd checks it as the setup wizard and Settings do (check_xcode_file, check_xcode_xip:
+    // Apple's .xip, an Xcode that runs on Intel, room on the runtime drive), then starts it with
+    // the licence consent and the iOS platform, or keeps it until macOS is set up.
+    const auto reply = wsm::api::request("POST", "/api/xcode/install", token, json{{"path", path}}.dump(), 30000, port);
+    if (reply.status == 0) { err << "hmt: Hermit's service is not answering on 127.0.0.1:" << port << ".\n"; return 255; }
+    const json started = json::parse(reply.body, nullptr, false);
+    if (reply.status != 200 || !started.is_object()) { err << "hmt: " << reply_error(reply) << "\n"; return 1; }
+    if (started.value("pending", false)) {
+        out << "Xcode " << started.value("version", std::string()) << " will be installed once macOS is set up.\n";
+        return 0;
+    }
+    const uint64_t job = started.value("job", 0ull);
     const Heartbeat keep_awake(token, port);   // unpacking and copying Xcode takes up to five hours (L-406)
     std::string last;
     for (;;) {

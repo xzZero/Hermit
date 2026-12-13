@@ -473,7 +473,7 @@ const PAGES = [
   { id: "interop", title: "Interop", words: "command line interop windows apps code explorer path default user sudo password root administrator", refresh: () => [refreshHermitConfig()] },
   { id: "devices", title: "Devices", words: "usb iphone ipad bluetooth serial esp32", refresh: () => [refreshUsbDevices()] },
   { id: "instances", title: "macOS instances", words: "instances default versions password account", refresh: () => [refreshInstances()] },
-  { id: "developer", title: "Developer", words: "diagnostics diagnostic report logs repair hermitconfig warnings troubleshooting", refresh: () => [refreshHermitConfig()] },
+  { id: "developer", title: "Developer", words: "diagnostics diagnostic report logs repair hermitconfig warnings troubleshooting xcode ios simulator", refresh: () => [refreshHermitConfig(), refreshXcode()] },
   { id: "about", title: "About", words: "version about licence license", refresh: () => [refreshUpdate()] },
 ];
 const LAST_PAGE = "hermit-settings-page";
@@ -1435,6 +1435,36 @@ $("usb-refresh").onclick = refreshUsbDevices;
 $("open-shared").onclick = async () => {
   const r = await apiJob("/api/fs/open");
   if (r.ok === false) toast(r.error || "Couldn't open Finder.", "bad");
+};
+// 0.3.2: Developer > Xcode for iOS development. A choice from the setup wizard waits until macOS
+// is set up; the install also shows in the library like any app. Cancel stops either.
+let xcodeTimer;
+async function refreshXcode() {
+  clearTimeout(xcodeTimer);
+  let s; try { s = await api("/api/xcode/status"); } catch { s = null; }
+  const i = (s && s.install) || {};
+  const mine = /\.xip$/i.test(i.file || "");
+  const busy = !!(s && (s.pending || (mine && i.running)));
+  $("xcode-state").textContent = !s ? "" : s.pending ? `${s.pending} installs once macOS is set up.`
+    : mine && i.running ? `${i.stage || "Installing"} (${i.percent || 0}%)`
+    : mine && i.done ? (i.ok ? `${i.stage}.` : i.error || "") : "";
+  $("xcode-cancel").hidden = !busy;
+  $("xcode-install").disabled = busy;
+  if (busy) xcodeTimer = setTimeout(refreshXcode, 2000);
+}
+$("xcode-install").onclick = async () => {
+  const pick = await apiJob("/api/dialog/pick-xcode");
+  if (!pick || !pick.ok) return;
+  let r; try { r = await api("/api/xcode/install", { method: "POST", json: { path: pick.path } }); } catch { r = null; }
+  if (!r || !r.ok) { $("xcode-state").textContent = (r && r.error) || "Hermit couldn't start the Xcode install."; return; }
+  if (r.job) pollInstall();
+  await refreshXcode();
+};
+$("xcode-cancel").onclick = async () => {
+  $("xcode-cancel").disabled = true;
+  try { await api("/api/xcode/cancel", { method: "POST" }); } catch {}
+  $("xcode-cancel").disabled = false;
+  await refreshXcode();
 };
 // P6 U4: the saved report's path, then Show in folder (hermitd shows the file it saved last).
 $("export-report").onclick = async () => {

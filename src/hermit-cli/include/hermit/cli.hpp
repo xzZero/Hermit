@@ -113,9 +113,10 @@ int run_devtools(const std::string& token, uint16_t port, std::ostream& out, std
                  uint32_t guest_wait_ms = 10 * 60 * 1000);
 // L-405: longer than hermitd's 3-hour devtools job limit, so hermit prints the job's own error.
 inline constexpr uint32_t kDevtoolsWaitMs = (3 * 60 + 15) * 60 * 1000;
-// --xcode-install <Xcode.xip> --accept-license (P4 X1): POST /api/apps/install with the licence
-// consent and the iOS platform, then GET /api/apps/install/status every `poll`, one line per new
-// stage. 0 installed, 1 failed, 255 hermitd unreachable.
+// --xcode-install <Xcode.xip> --accept-license (P4 X1): refuses a .xip on another computer, then
+// POST /api/xcode/install (hermitd's Xcode check; it starts with the licence consent and the iOS
+// platform), then GET /api/apps/install/status every `poll`, one line per new stage. 0 installed
+// (or waiting for macOS setup), 1 refused or failed, 255 hermitd unreachable.
 int run_xcode_install(const Options&, const std::string& token, uint16_t port, std::ostream& out, std::ostream& err,
                       std::chrono::milliseconds poll = std::chrono::seconds(5));
 inline constexpr const char* kXcodeLicenseText =

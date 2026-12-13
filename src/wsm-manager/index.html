@@ -580,6 +580,11 @@
         <section class="page" id="page-developer" aria-labelledby="page-developer-title" hidden>
           <h2 id="page-developer-title" tabindex="-1">Developer</h2>
           <div class="row">
+            <div><div class="row-title">Xcode for iOS development</div><div class="row-sub">Installs Xcode and the iOS Simulator from an Xcode .xip you downloaded from developer.apple.com. Xcode 27 and later run only on Apple silicon Macs, so choose Xcode 26 or earlier.</div>
+              <div class="row-sub" id="xcode-state" role="status" aria-live="polite"></div></div>
+            <div class="row-control"><button class="btn" id="xcode-install" type="button">Install Xcode…</button><button class="btn" id="xcode-cancel" type="button" hidden>Cancel</button></div>
+          </div>
+          <div class="row">
             <div><div class="row-title">Diagnostic report</div><div class="row-sub">Collects logs with your user name and file paths removed.</div>
               <div class="row-sub" id="report-saved" role="status" aria-live="polite"></div></div>
             <div class="row-control"><button class="btn" id="export-report" type="button">Save</button><button class="btn" id="report-show" type="button" hidden>Show in folder</button></div>

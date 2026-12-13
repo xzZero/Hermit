@@ -188,6 +188,8 @@ An instance is one macOS installation. The first one is called `hermit-default`.
 | `hmt --keychain-import <file>` | Import a signing identity (`.p12`, `.pfx`) or a provisioning profile (`.mobileprovision`) into macOS. |
 | `hmt --keychain-unlock` | Unlock the macOS login keychain for `codesign` over `hmt`. |
 
+Without the command line, choose **Install Xcode for iOS development** during setup or in Settings > Developer, and pick the Xcode `.xip` you downloaded from developer.apple.com. Hermit checks it first (Xcode 26 or earlier, Apple's file name, enough free space), then installs it in the background with the iOS Simulator. Cancel stops it.
+
 In macOS, `hmt-sim` drives the iOS Simulator (experimental) once Xcode is installed. Run `hmt hmt-sim` without arguments to see its commands. JTAG debugging with OpenOCD and GDB in macOS is also experimental: start each session with `reset halt`. Halting a running ESP32-S3 resets the chip.
 
 ## File sharing
