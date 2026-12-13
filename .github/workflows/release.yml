@@ -66,7 +66,7 @@ jobs:
         run: ./scripts/fetch-webview2.ps1
 
       - name: Configure
-        run: cmake -S . -B build/release -G "Visual Studio 17 2022" -A x64 -DWSM_REQUIRE_BASH_TESTS=ON
+        run: cmake -S . -B build/release -G "Visual Studio 17 2022" -A x64 -DWSM_REQUIRE_BASH_TESTS=ON "-DWSM_VERSION_LABEL=$env:HERMIT_VERSION"
 
       - name: Build native targets
         run: cmake --build build/release --config Release --parallel
@@ -193,6 +193,7 @@ jobs:
           $v = $env:HERMIT_VERSION
           $notes = "Draft built by the release workflow from $env:GITHUB_SHA. Review the assets, docs/LEGAL.md sign-off and THIRD_PARTY_NOTICES.md before publishing. Hermit-$v-gpl-sources.zip is the corresponding source for the GPL/LGPL runtime components; see its SOURCES.txt."
           $assets = "dist\Hermit-$v-win64.zip", "dist\Hermit-Setup-$v.exe", "dist\Hermit-$v-gpl-sources.zip", "dist\SHA256SUMS-$v.txt"
-          $pre = if ($v -match '-') { @('--prerelease') } else { @() }
+          # @(...) keeps an array: a bare string splats one character per argument (run 49068439164).
+          $pre = @(if ($v -match '-') { '--prerelease' })
           gh release create "v$v" @assets --draft @pre --target $env:GITHUB_SHA --title "Hermit $v" --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "gh release create failed ($LASTEXITCODE)" }
