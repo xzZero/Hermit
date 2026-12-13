@@ -170,40 +170,31 @@ jobs:
       # on a copy of exactly the four assets, before the draft exists.
       - name: Verify release assets
         shell: powershell
+        timeout-minutes: 20 # a hung install or check fails here, not at the job limit
         run: |
           $ErrorActionPreference = 'Stop'
           $v = $env:HERMIT_VERSION
           $assets = Join-Path $env:RUNNER_TEMP 'assets'
           New-Item -ItemType Directory -Path $assets | Out-Null
           foreach ($f in "Hermit-$v-win64.zip", "Hermit-Setup-$v.exe", "Hermit-$v-gpl-sources.zip", "SHA256SUMS-$v.txt") { Copy-Item -LiteralPath (Join-Path dist $f) -Destination $assets }
-          # innoextract for the installer check (on CI it fails without one). Upstream's 1.9 release
-          # cannot read Inno Setup 6.7 installers; MSYS2's CLANG64 package carries the 6.7.1 support
-          # (innoextract PR 210). Both package files are pinned by SHA-256 (MSYS2's published hashes,
-          # checked 2026-12-13); the C++ runtime, xz, zlib, bzip2 and zstd DLLs come from the locked
-          # CLANG64 set the QEMU step installed (scripts/msys2-clang64.lock), found via WSM_STRIP.
-          $msysPkgs = [ordered]@{
-              'mingw-w64-clang-x86_64-innoextract-1.9.r82.6e9e34e-5-any.pkg.tar.zst' = 'acac6481ce1ee53152fdd5ee79da7735e962eea9bd5e830e41ecab778f41da83'
-              'mingw-w64-clang-x86_64-boost-libs-1.92.0-4-any.pkg.tar.zst' = '6ff0d81300f38e8980a822154f55c094a23a3823aed6028fd6659f5f0ebb4f70'
-          }
-          $msys2 = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $env:WSM_STRIP))
-          $ie = Join-Path $env:RUNNER_TEMP 'innoextract'
-          New-Item -ItemType Directory -Path $ie | Out-Null
-          foreach ($pkg in $msysPkgs.Keys) {
-              $file = Join-Path $ie $pkg
-              Invoke-WebRequest -UseBasicParsing -Uri "https://repo.msys2.org/mingw/clang64/$pkg" -OutFile $file
-              $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
-              if ($hash -ne $msysPkgs[$pkg]) { throw "SHA-256 mismatch for ${pkg}: $hash" }
-              & (Join-Path $msys2 'usr\bin\zstd.exe') -d -q -f $file -o "$file.tar"
-              if ($LASTEXITCODE -ne 0) { throw "zstd failed on $pkg ($LASTEXITCODE)" }
-              & "$env:SystemRoot\System32\tar.exe" -xf "$file.tar" -C $ie clang64/bin
-              if ($LASTEXITCODE -ne 0) { throw "tar failed on $pkg ($LASTEXITCODE)" }
-          }
-          # Only for verify-release.ps1 below; later steps keep the runner's PATH.
-          $env:PATH = "$ie\clang64\bin;$msys2\clang64\bin;$env:PATH"
-          & innoextract --version
-          if ($LASTEXITCODE -ne 0) { throw "innoextract does not start ($LASTEXITCODE)" }
-          & powershell -NoProfile -ExecutionPolicy Bypass -File packaging\verify-release.ps1 -Dir $assets -Tag "v$v"
-          if ($LASTEXITCODE -ne 0) { throw "verify-release.ps1 failed ($LASTEXITCODE)" }
+          # The installer check: install the Setup exe for this user into a new temp folder, compare
+          # it with the zip's package (verify-release.ps1 -InstalledDir), then uninstall. Each run of
+          # Setup or its uninstaller gets 10 minutes; the step's timeout bounds the rest.
+          $inst = Join-Path $env:RUNNER_TEMP 'hermit-install'
+          $log = Join-Path $env:RUNNER_TEMP 'hermit-install.log'
+          $p = Start-Process -FilePath (Join-Path $assets "Hermit-Setup-$v.exe") -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/CURRENTUSER', "/DIR=`"$inst`"", "/LOG=`"$log`""
+          if (-not $p.WaitForExit(600000)) { $p.Kill(); Get-Content -LiteralPath $log -Tail 30 -ErrorAction SilentlyContinue; throw 'Hermit setup did not finish in 10 minutes' }
+          if ($p.ExitCode -ne 0) { Get-Content -LiteralPath $log -Tail 30 -ErrorAction SilentlyContinue; throw "Hermit setup failed with exit code $($p.ExitCode)" }
+          & powershell -NoProfile -ExecutionPolicy Bypass -File packaging\verify-release.ps1 -Dir $assets -Tag "v$v" -InstalledDir $inst
+          $verify = $LASTEXITCODE
+          # The uninstaller starts a copy of itself from %TEMP% and exits; it is done when unins000.exe is gone.
+          $un = Join-Path $inst 'unins000.exe'
+          Start-Process -FilePath $un -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
+          $deadline = (Get-Date).AddMinutes(10)
+          while ((Test-Path -LiteralPath $un) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
+          if ($verify -ne 0) { throw "verify-release.ps1 failed ($verify)" }
+          if (Test-Path -LiteralPath $un) { throw 'Hermit uninstall did not finish in 10 minutes' }
+          if (Test-Path -LiteralPath (Join-Path $inst 'bin')) { throw "Hermit uninstall left $inst\bin" }
 
       - name: Create draft release
         shell: powershell

@@ -62,8 +62,8 @@ $map = @(
     @{ Name = 'Write checksums'; Sha = 'b8339ba19f8a9853'
        Both = @('$files = "Hermit-$v-win64.zip", "Hermit-Setup-$v.exe", "Hermit-$v-gpl-sources.zip"', "'{0}  {1}' -f (Get-FileHash -LiteralPath `$p -Algorithm SHA256).Hash.ToLowerInvariant(), `$f", 'SHA256SUMS-$v.txt')
        Why = 'also copies the four assets to assets\' }
-    @{ Name = 'Verify release assets'; Sha = '7daaf8c57aec1d64'; Both = @('verify-release.ps1', '-Dir', '-Tag')
-       Why = 'the assets folder in the output folder; no pinned innoextract fetched, so without one on PATH the installer check skips (it fails only on CI)' }
+    @{ Name = 'Verify release assets'; Sha = '25b4702d6271e910'; Both = @('verify-release.ps1', '-Dir', '-Tag')
+       Why = 'the assets folder in the output folder; no install of the Setup exe on this PC, so the installer check skips' }
     @{ Name = 'Create draft release'; Sha = 'f79e26d46a4e1a01'
        Both = @('gh release create', '--draft', '--prerelease', '--target', '--title', 'Hermit-$v-gpl-sources.zip is the corresponding source')
        Why = 'prints the command; never uploads' }
