@@ -45,7 +45,9 @@ take_input() {
     [ -n "${HERMIT_INSTALL_SHA256-}" ] || { echo "ERROR no checksum came with the file" >&2; return 1; }
     as_user head -c "$HERMIT_INSTALL_SIZE" -- "$1" > "$copy" ||
         { rm -f "$copy"; echo "ERROR the file to install couldn't be read" >&2; return 1; }
-    sum=$(${WSM_SHA256:-shasum -a 256} "$copy" 2>/dev/null | cut -d' ' -f1)
+    # (zsh does not split "${VAR:-shasum -a 256}" into words: a VM test caught that.)
+    if [ -n "${WSM_SHA256-}" ]; then sum=$($WSM_SHA256 "$copy" 2>/dev/null | cut -d' ' -f1)
+    else sum=$(shasum -a 256 "$copy" 2>/dev/null | cut -d' ' -f1); fi
     if [ ! -f "$copy" ] || [ -L "$copy" ] || [ "$sum" != "$HERMIT_INSTALL_SHA256" ]; then
         rm -f "$copy"; echo "ERROR the file changed after Hermit copied it into macOS" >&2; return 1
     fi

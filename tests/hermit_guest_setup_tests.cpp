@@ -178,7 +178,7 @@ int main() {
         r.as_root = true;
         CHECK(wsm::runtime::run_guest_setup(r, in) == 0);
         CHECK(slurp(log).find("arg:--\narg:_hermit@127.0.0.1\narg:sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin "
-                              "HOME=/var/root LANG=en_US.UTF-8 HERMIT_USER=wsm HERMIT_HOME=/Users/wsm /bin/zsh -f -c '/bin/sh -s'\n--stdin--\n" + in + "--end--\n") != std::string::npos);
+                              "HOME=/var/root LANG=en_US.UTF-8 HERMIT_USER=wsm HERMIT_HOME=/Users/wsm SUDO_USER=$(/usr/bin/id -un) /bin/zsh -f -c '/bin/sh -s'\n--stdin--\n" + in + "--end--\n") != std::string::npos);
     }
     _putenv_s("HERMIT_FAKE_SSH_RC", "3");
     CHECK(wsm::runtime::run_guest_setup(g, in) == 3);
