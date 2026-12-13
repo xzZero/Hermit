@@ -579,7 +579,34 @@ static int run(const std::filesystem::path& root_path, const std::filesystem::pa
         CHECK(start.status == 409);
         CHECK(start.body.find(runtime.current().name + " was imported and needs one repair first: run hmt --repair " +
                               runtime.current().name) != std::string::npos);
+        const auto job_result = [&](const wsm::http::HttpResponse& started) {
+            nlohmann::json t;
+            if (started.status != 202) return t;
+            const auto id = nlohmann::json::parse(started.body).at("job").get<uint64_t>();
+            for (int i = 0; i < 300; ++i) {
+                t = nlohmann::json::parse(router.dispatch(req("GET", "/api/jobs?id=" + std::to_string(id), H)).body);
+                if (t.at("state") != "running") break;
+                Sleep(100);
+            }
+            return t;
+        };
+        // Once the marker is gone (a repair's success), the same start is a job again.
         fs::remove(needs_repair);
+        start = post("/api/vm/start", "{}");
+        CHECK(start.status == 202);
+        CHECK(job_result(start).value("state", "") == "done");
+        // Unregister removes the marker: in runtime\config for the default name, with the folder otherwise.
+        const auto sonoma = *wsm::runtime::vm_paths(root_path, "sonoma");
+        fs::create_directories(sonoma.config_dir());
+        std::ofstream(needs_repair) << "";
+        std::ofstream(sonoma.needs_repair()) << "";
+        auto set_default = [&](const char* name) { return post("/api/instances/default", nlohmann::json{{"name", name}}.dump()).status; };
+        CHECK(set_default("sonoma") == 200);
+        CHECK(job_result(post("/api/instances/unregister", R"({"name":"hermit-default"})")).at("result").value("ok", false));
+        CHECK(!fs::exists(needs_repair) && fs::exists(root_path / "runtime" / "config" / "runtime-ready.json"));   // not the last one
+        CHECK(set_default("hermit-default") == 200);
+        CHECK(job_result(post("/api/instances/unregister", R"({"name":"sonoma"})")).at("result").value("ok", false));
+        CHECK(!fs::exists(sonoma.needs_repair()));
     }
     {   // P3 R3: the GPU choice, from reims-ctl's list (the fake lists two); applied at the next start.
         auto post = [&](const std::string& body) { return router.dispatch(req("POST", "/api/settings/gpu", with(H, json_ct), body)); };
