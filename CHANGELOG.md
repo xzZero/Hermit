@@ -44,7 +44,20 @@ User notes: [docs/release/0.3.2-notes.md](docs/release/0.3.2-notes.md).
 
 User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
 
-User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
+### Features
+
+- Update checks: at start and then once a day (or from Settings), Hermit reads the release list of
+  github.com/xzZero/Hermit, pre-releases included by default, and offers a newer version with a
+  tray notice and a banner (View notes, Install, Skip this version). Settings can turn the daily
+  check and pre-releases off. No other data is sent; offline the check is silent.
+
+### Security
+
+- Updates install only on the user's click. `SHA256SUMS-<version>.txt` must carry a valid Ed25519
+  signature (`SHA256SUMS-<version>.txt.sig`, made by the release workflow's `release-signing`
+  job) from the release key built into Hermit, and the installer must match its checksum; else
+  nothing runs and the download is deleted. The installer then runs interactively, started
+  directly (no command shell). Silent automatic installs and the winget path are removed.
 
 ### Build
 

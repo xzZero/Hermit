@@ -26,6 +26,16 @@ public:
             window_.store(nullptr);
         });
     }
+    // A one-off notice from the tray icon; clicking it opens Hermit.
+    void notify(const std::wstring& title, const std::wstring& text) {
+        HWND window = window_.load();
+        if (!window) return;
+        NOTIFYICONDATAW data{}; data.cbSize = sizeof(data); data.hWnd = window; data.uID = 1;
+        data.uFlags = NIF_INFO; data.dwInfoFlags = NIIF_INFO;
+        wcsncpy_s(data.szInfoTitle, title.c_str(), _TRUNCATE);
+        wcsncpy_s(data.szInfo, text.c_str(), _TRUNCATE);
+        Shell_NotifyIconW(NIM_MODIFY, &data);
+    }
     void stop() {
         // Startup and shutdown can race when HTTP binding fails immediately.
         if (!thread_.joinable()) return;
@@ -63,7 +73,7 @@ private:
         static const UINT taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
         if (message == taskbar_created) { self->add_icon(window); return 0; }
         if (message == WM_APP + 1) {
-            if (lparam == WM_LBUTTONDBLCLK) self->action_(TrayAction::Open);
+            if (lparam == WM_LBUTTONDBLCLK || lparam == NIN_BALLOONUSERCLICK) self->action_(TrayAction::Open);
             if (lparam == WM_RBUTTONUP || lparam == WM_CONTEXTMENU) {
                 HMENU menu = CreatePopupMenu();
                 AppendMenuW(menu, MF_STRING, 1, L"Open Hermit");

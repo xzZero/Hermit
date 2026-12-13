@@ -1,5 +1,8 @@
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/include/wsm/version.hpp.in"
     "${CMAKE_CURRENT_BINARY_DIR}/generated/wsm/version.hpp" @ONLY)
+# HERMIT_RELEASE_KEY_HEX: read from packaging/release-signing-key.txt in the top CMakeLists.txt.
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/include/wsm/release_key.hpp.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/wsm/release_key.hpp" @ONLY)
 
 add_library(wsm-appman STATIC
     src/app_registry.cpp
@@ -41,6 +44,7 @@ target_include_directories(wsm-appman PUBLIC
 )
 target_link_libraries(wsm-appman PUBLIC
     nlohmann_json
+    tweetnacl
     wsm-core
     wsm-compositor
     wsm-services

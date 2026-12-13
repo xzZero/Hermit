@@ -127,3 +127,52 @@ function Get-ReleaseNoticeFiles {
             ForEach-Object { $_.FullName.Substring($root.Length + 1).Replace('\', '/') }
     }
 }
+
+# The release signing public key (L-115): the 64 lowercase hex digits in packaging\release-signing-key.txt,
+# or $null while it holds "none".
+function Get-ReleaseKeyHex([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+    $k = (@(Get-Content -LiteralPath $Path | Where-Object { $_.Trim() -and $_ -notmatch '^\s*#' }) -join '').Trim()
+    if ($k -cmatch '^[0-9a-f]{64}$') { return $k }
+    return $null
+}
+
+# An OpenSSL 3 (Ed25519 with -rawin) or $null: Git for Windows' copy, an OpenSSL install, or PATH.
+function Get-OpenSsl3 {
+    $candidates = @("$env:ProgramFiles\Git\usr\bin\openssl.exe", "$env:ProgramFiles\OpenSSL\bin\openssl.exe",
+                    "$env:ProgramFiles\OpenSSL-Win64\bin\openssl.exe") +
+                  @(Get-Command openssl.exe -All -ErrorAction SilentlyContinue | ForEach-Object { $_.Source })
+    foreach ($p in $candidates) {
+        if (-not $p -or -not (Test-Path -LiteralPath $p -PathType Leaf)) { continue }
+        $v = try { & $p version 2>$null } catch { '' }
+        if ("$v" -match '^OpenSSL [3-9]\.') { return $p }
+    }
+    return $null
+}
+
+# Runs a program with each argument quoted (no shell); returns its exit code. Output is discarded.
+function Invoke-Quiet([string]$Exe, [string[]]$Arguments) {
+    $out = [IO.Path]::GetTempFileName(); $err = [IO.Path]::GetTempFileName()
+    try {
+        $p = Start-Process -FilePath $Exe -ArgumentList (@($Arguments | ForEach-Object { '"' + $_ + '"' }) -join ' ') `
+            -NoNewWindow -Wait -PassThru -RedirectStandardOutput $out -RedirectStandardError $err
+        return $p.ExitCode
+    } finally { Remove-Item -LiteralPath $out, $err -Force -ErrorAction SilentlyContinue }
+}
+
+# Checks the base64 Ed25519 signature file $SigPath of $File with the public key $KeyHex using
+# $OpenSsl; returns problems as strings (none = valid). $Work: a private scratch folder.
+function Test-ReleaseSignature([string]$File, [string]$SigPath, [string]$KeyHex, [string]$OpenSsl, [string]$Work) {
+    $name = Split-Path -Leaf $SigPath
+    $text = ([IO.File]::ReadAllText($SigPath)).Trim()
+    if ($text -notmatch '^[A-Za-z0-9+/]{86}==$') { return "$name is not one base64 line of a 64-byte signature" }
+    $bin = Join-Path $Work 'release-sig.bin'
+    [IO.File]::WriteAllBytes($bin, [Convert]::FromBase64String($text))
+    $key = [byte[]]@(0..31 | ForEach-Object { [Convert]::ToByte($KeyHex.Substring($_ * 2, 2), 16) })
+    $der = [byte[]](0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00) + $key
+    $pem = Join-Path $Work 'release-key.pem'
+    Set-Content -LiteralPath $pem -Encoding ASCII -Value @('-----BEGIN PUBLIC KEY-----', [Convert]::ToBase64String($der), '-----END PUBLIC KEY-----')
+    if ((Invoke-Quiet $OpenSsl @('pkeyutl', '-verify', '-pubin', '-inkey', $pem, '-rawin', '-in', $File, '-sigfile', $bin)) -ne 0) {
+        return "$name does not verify $(Split-Path -Leaf $File) with the release key"
+    }
+}
