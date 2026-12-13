@@ -236,14 +236,24 @@ int main() {
         const std::string c = guest_raise_command(2518, 57, "0123456789abcdef0123456789abcdef");
         CHECK(c.find("asuser") != std::string::npos);
         CHECK(c.find("/usr/bin/open -W -g '/usr/local/hermit/libexec/hmt-raise.app'") != std::string::npos);
-        CHECK(c.find("echo '2518 57 0123456789abcdef0123456789abcdef' > \"$d/raise.req\"") != std::string::npos);
-        CHECK(c.find("rm -f \"$d/raise.out\"") < c.find("/usr/bin/open"));   // never an old answer
+        // L-4.1/L-9.1: the request goes into a folder only root can write (/var/run/hermit,
+        // root:wheel 755, the file 644, written whole and renamed), so no process of the macOS
+        // user can forge one. raise.out stays in the user's cache folder, read and removed as wsm.
+        CHECK(c.find("r=/var/run/hermit;") != std::string::npos);
+        CHECK(c.find("mkdir -p \"$r\" && chown root:wheel \"$r\" && chmod 755 \"$r\"") != std::string::npos);
+        CHECK(c.find("echo '2518 57 0123456789abcdef0123456789abcdef' > \"$r/raise.req.new\"") != std::string::npos);
+        CHECK(c.find("chmod 644 \"$r/raise.req.new\" && mv -f \"$r/raise.req.new\" \"$r/raise.req\"") != std::string::npos);
+        CHECK(c.find("~") == std::string::npos && c.find("$HOME") == std::string::npos);   // root's HOME is /var/root
+        CHECK(c.find("o=/Users/wsm/Library/Caches/Hermit/raise.out;") != std::string::npos);
+        CHECK(c.find("/usr/bin/sudo -n -u wsm /bin/rm -f \"$o\"") < c.find("/usr/bin/open"));   // never an old answer
+        CHECK(c.find("$(/usr/bin/sudo -n -u wsm /usr/bin/head -n 1 \"$o\" 2>/dev/null)") != std::string::npos);
+        CHECK(c.find("asuser $(id -u wsm)") != std::string::npos && c.find("$(id -u)") == std::string::npos);
         CHECK(c.find("hmt-raise: ") != std::string::npos);
         CHECK(c.find("TCC") == std::string::npos && c.find("tccutil") == std::string::npos);
         // L-604: Close of a window with no visible title spot asks hmt-raise to close it by number
         // (AXPress on its close button); a plain raise request stays "<pid> <wid>".
         const std::string closing = guest_raise_command(2518, 57, "0123456789abcdef0123456789abcdef", true);
-        CHECK(closing.find("echo '2518 57 0123456789abcdef0123456789abcdef close' > \"$d/raise.req\"") != std::string::npos);
+        CHECK(closing.find("echo '2518 57 0123456789abcdef0123456789abcdef close' > \"$r/raise.req.new\"") != std::string::npos);
         CHECK(closing.find("/usr/bin/open -W -g '/usr/local/hermit/libexec/hmt-raise.app'") != std::string::npos);
         CHECK(c.find(" close'") == std::string::npos);
         // The close request runs through the same queue and answers as a raise; only "ok" means closed.

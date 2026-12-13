@@ -94,6 +94,20 @@ int main() {
     // (a 4 s deadline from the request, at most 5 windows tried).
     CHECK(files->raise.find("nonce + ' ' + result") != std::string::npos);
     CHECK(files->raise.find("age() > 4") != std::string::npos && files->raise.find("k < 5") != std::string::npos);
+    // L-4.1/L-9.1: the request comes only from /var/run/hermit, which only root can write; a file
+    // or folder that is not root's, not a plain file or folder, or writable by group or others is
+    // refused before it is read. The answer stays in the user's cache folder.
+    CHECK(files->raise.find("reqDir = '/var/run/hermit/'") != std::string::npos);
+    CHECK(files->raise.find("rootOnly(reqDir, 'NSFileTypeDirectory') && rootOnly(path, 'NSFileTypeRegular')") != std::string::npos);
+    CHECK(files->raise.find("a.NSFileOwnerAccountID === 0") != std::string::npos);
+    CHECK(files->raise.find("(a.NSFilePosixPermissions & 0o022) === 0") != std::string::npos);
+    CHECK(files->raise.find("rootOnly(") < files->raise.find("stringWithContentsOfFileEncodingError"));
+    CHECK(files->raise.find("raise(reqDir, req)") != std::string::npos);
+    CHECK(files->raise.find("'/Library/Caches/Hermit/'") != std::string::npos);
+    // The warm-up start after a build opens hmt-raise as the macOS user, not as root (the root part
+    // of the setup runs as root, so $(id -u) would be 0).
+    CHECK(files->setup.find("asuser \"$(id -u wsm)\" $sudo -u wsm /usr/bin/open -g") != std::string::npos);
+    CHECK(files->setup.find("asuser \"$(id -u)\"") == std::string::npos);
     CHECK(in.find(files->setup) != std::string::npos && in.find(files->setup) > in.find("hermit_payload_plist() {"));
     CHECK(guest_setup_stdin(*files, {}, false, kToken, 17521, "v").rfind("HERMIT_SHARES=''\nHERMIT_APPEND_PATH='false'\n", 0) == 0);
 
