@@ -925,7 +925,7 @@ async function refreshUpdate() {
   $("update-current").textContent = u.current || "";
   $("about").textContent = u.current ? `Hermit ${u.current}` : "Hermit";
   setSwitch($("update-auto"), u.auto_check !== false);
-  setSwitch($("update-pre"), u.prereleases !== false);
+  setSwitch($("update-pre"), u.prereleases === true);
   const b = $("update-action"), note = $("update-note");
   b.disabled = !!(u.checking || u.installing);
   b.textContent = u.checking ? "Checking" : "Check for updates";

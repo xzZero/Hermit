@@ -82,7 +82,7 @@ struct UpdateState {
     bool checking = false;
     bool installing = false;
     bool auto_check = true;      // the daily check
-    bool prereleases = true;     // pre-releases are offered
+    bool prereleases = false;    // pre-releases are offered (off by default since 1.0.0)
     std::string skipped;         // "Skip this version"
     std::string error;           // the last check the user asked for, or the last install
     int64_t checked_at = 0;      // seconds since 1970, 0 = never

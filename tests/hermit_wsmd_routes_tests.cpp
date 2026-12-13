@@ -340,12 +340,13 @@ static int run(const std::filesystem::path& root_path, const std::filesystem::pa
     CHECK(upd.status == 409 && nlohmann::json::parse(upd.body).at("error") == "Hermit is up to date.");
     // L-115: update settings and "Skip this version" (no network: nothing is checked here).
     const auto update_status = [&] { return nlohmann::json::parse(router.dispatch(req("GET", "/api/update/status", H)).body); };
-    CHECK(update_status().at("auto_check") == true && update_status().at("prereleases") == true);
+    CHECK(update_status().at("auto_check") == true && update_status().at("prereleases") == false);   // 1.0.0
     CHECK(router.dispatch(req("POST", "/api/update/settings", with(H, json_ct), R"({"auto_check":false,"prereleases":false})")).status == 200);
     CHECK(update_status().at("auto_check") == false && update_status().at("prereleases") == false);
     CHECK(std::filesystem::exists(root_path / "runtime" / "config" / "update-check-off"));
     CHECK(router.dispatch(req("POST", "/api/update/settings", with(H, json_ct), R"({"auto_check":true,"prereleases":true})")).status == 200);
     CHECK(update_status().at("auto_check") == true && update_status().at("prereleases") == true);
+    CHECK(std::filesystem::exists(root_path / "runtime" / "config" / "update-prereleases-on"));
     CHECK(router.dispatch(req("POST", "/api/update/settings", with(H, json_ct), R"({"auto_check":"no"})")).status == 400);
     CHECK(router.dispatch(req("POST", "/api/update/settings", with(H, json_ct), "{}")).status == 400);
     CHECK(router.dispatch(req("POST", "/api/update/skip", with(H, json_ct), R"({"version":"0.3.1-rc1"})")).status == 200);

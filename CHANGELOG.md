@@ -6,6 +6,12 @@ User notes: [docs/release/1.0.0-notes.md](docs/release/1.0.0-notes.md).
 
 Hermit 1.0.0 is the first stable release.
 
+### Changes
+
+- Updates now offer stable releases only: Settings > General > **Include pre-releases** is off by
+  default (`runtime\config\update-prereleases-on` turns it on; a 0.3.x `update-prereleases-off`
+  marker is ignored). Turn it on for test versions.
+
 ### Features
 
 - Setup and Settings > Developer: **Install Xcode for iOS development** (off by default) from the

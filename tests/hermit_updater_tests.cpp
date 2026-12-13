@@ -238,12 +238,20 @@ int main() {
     const std::string next = "99.0.0-rc1";
     const auto never_checked = [&] { std::ofstream(config / "update-checked") << 0 << "\n"; };
 
-    {   // Defaults: auto-check on, pre-releases in. No network: silent, logged only.
+    {   // Since 1.0.0 pre-releases are off without the key, also with a 0.3.x "off" marker left over.
+        FakeNet net;
+        CHECK(!Updater(root.string(), net.io()).state().prereleases);
+        std::ofstream(config / "update-prereleases-off") << "off\n";
+        CHECK(!Updater(root.string(), net.io()).state().prereleases);
+        fs::remove(config / "update-prereleases-off", ec);
+    }
+    {   // Defaults: auto-check on, pre-releases out. No network: silent, logged only.
         FakeNet net;
         net.online = false;
         {
             Updater u(root.string(), net.io());
-            CHECK(u.state().auto_check && u.state().prereleases);
+            CHECK(u.state().auto_check && !u.state().prereleases);
+            CHECK(u.set_prereleases(true) && Updater(root.string(), net.io()).state().prereleases);   // kept
             std::vector<std::string> notes;
             u.set_notifier([&](const std::string& v) { notes.push_back(v); });
             u.tick();

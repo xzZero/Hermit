@@ -252,7 +252,9 @@ A proxy that runs on this PC is reached from macOS as `10.0.2.2`; Hermit rewrite
 
 ## Updates
 
-Hermit does not update itself, and this build makes no update checks. To update:
+Once a day Hermit checks Hermit's releases on GitHub (Settings > General > **Check for updates automatically**) and shows a new version in the Manager. It installs an update only when you click Install. Updates offer stable releases only; turn on Settings > General > **Include pre-releases** to be offered test versions too.
+
+To update by hand:
 
 1. Download the new installer and `SHA256SUMS` file from the [Releases page](https://github.com/xzZero/Hermit/releases) and check the hash.
 2. Shut macOS down (Settings > General > **Shut down**, or `hmt --shutdown`). The installer refuses to update while macOS runs.
