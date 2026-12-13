@@ -29,7 +29,7 @@ struct InstallStatus {
     bool ok = false;
     bool opens = true;               // the app is opened afterwards (false: added quietly)
     bool accept_xcode_license = true; // P4 X1: wsm-install.sh gets WSM_XCODE_LICENSE=accept
-    bool ios_platform = false;        // and WSM_XCODE_IOS=1
+    bool ios_platform = false;        // and the iOS platform afterwards, as the macOS user
     int percent = 0;
     std::string stage;               // user-facing, e.g. "Installing CotEditor"
     std::string error;               // user-facing on failure

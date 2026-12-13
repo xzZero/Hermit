@@ -41,6 +41,11 @@ User notes: [docs/release/0.3.2-notes.md](docs/release/0.3.2-notes.md).
   moves Xcode into `/Applications` last. A .xip
   on another computer is refused, and a waiting choice is checked again when it starts. Cancel stops
   only that job's xip, copy and iOS platform download.
+- Xcode from a `.dmg` or `.zip` (Manager drop-in) takes the same root path as a `.xip`: root's own
+  copy of the file, the app copied into the root-only stage, Apple's signature, licence and first
+  launch there, `/Applications` last. It no longer uses the macOS user's sudo or runs xcodebuild
+  from `/Applications`. `hmt --xcode-install` goes through hermitd's Xcode check
+  (`/api/xcode/install`) and refuses a .xip on another computer before it opens it.
 
 ## 0.3.1
 

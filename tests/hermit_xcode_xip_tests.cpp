@@ -91,14 +91,6 @@ int main() {
         CHECK(!wsm::runtime::check_xcode_file((dir / "gone.xip").string(), dir.string()).ok);
         std::filesystem::remove_all(dir);
     }
-    {   // M-28.1: root runs hermit-xcode-root.sh inline, under env -i with a system PATH, never a
-        // file or a shell start-up file of the macOS user; arguments are quoted.
-        const auto cmd = wsm::runtime::xcode_root_command("echo hi\n", {"/Users/wsm/x y/Xcode.app", "7"});
-        CHECK(cmd.rfind("sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/sh -c ", 0) == 0);
-        CHECK(cmd.find("| /usr/bin/base64 -D | /bin/sh -s -- ") != std::string::npos);
-        CHECK(cmd.find(" " + wsm::runtime::guest_command_base64("echo hi\n") + " '/Users/wsm/x y/Xcode.app' '7'") != std::string::npos);
-        CHECK(cmd.find("zsh") == std::string::npos && cmd.find("HOME=") == std::string::npos && cmd.find("echo hi") == std::string::npos);
-    }
     std::cout << "hermit_xcode_xip_tests: all passed\n";
     return 0;
 }

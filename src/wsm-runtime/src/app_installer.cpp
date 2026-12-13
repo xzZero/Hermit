@@ -4,7 +4,6 @@
 #include "wsm/shell_integration.hpp"
 #include "wsm/ssh_tools.hpp"
 #include "wsm/updater.hpp"   // sha256_handle
-#include "wsm/xcode_xip.hpp"
 
 #include <windows.h>
 
@@ -35,11 +34,6 @@ std::string jesc(const std::string& s) {
         }
     }
     return o;
-}
-
-std::string lower(std::string s) {
-    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
 }
 
 // A file name that's safe on the remote command line; keeps compound extensions (.tar.gz).
@@ -215,9 +209,9 @@ bool AppInstaller::cancel() {
     // own shell.
     std::thread([this, job] {
         const std::string cache = streamer_.guest_cache();
-        streamer_.guest_exec("kill \"$(cat ~/" + cache + "/xcode-" + job + ".pid 2>/dev/null)\" 2>/dev/null; " +
-                             xcode_root_command("pkill -f '/inbo[x]/" + job + "-|/xcode-stag[e]/" + job + "/'; true", {}) + "; true",
-                             nullptr, 30000);
+        streamer_.guest_exec("kill \"$(cat ~/" + cache + "/xcode-" + job + ".pid 2>/dev/null)\" 2>/dev/null; true", nullptr, 30000);
+        streamer_.root_exec("pkill -f '/inbo[x]/" + job + "-|/wsm-instal[l][.][^/]*/" + job + "-|/xcode-stag[e]/" + job + "/'; true",
+                            nullptr, 30000);
     }).detach();
     return true;
 }
@@ -286,13 +280,24 @@ void AppInstaller::run(uint64_t job, std::string path, bool open_after, bool bui
     // 0.3.3 (review H-27.1): wsm-install.sh runs as root, sent on stdin (never from the user's
     // folders); its arguments go first ("set --"). Paths are absolute: root's HOME is its own.
     const std::string home = "/Users/wsm/" + cache;
-    std::string install_cmd, remove_after, xip_in_guest;
+    std::string install_cmd, remove_after;
     if (builtin) {
         // Ships with macOS: nothing to copy, the script only reports it (path vetted in start_builtin).
         set(45, "Adding " + guest_app_name(path));
         // On stdin, so Unicode app names arrive unchanged (ssh is started through the ANSI API).
         install_cmd = "set -- --builtin " + guest_shell_quote(path) + " " + guest_shell_quote(home + "/icons") + "\n";
     } else {
+    // M-28.1, M-28.5: every Xcode (.xip, or an Xcode.app in a .dmg or .zip) goes from
+    // wsm-install.sh to hermit-xcode-root.sh: root unpacks it into its own stage, checks Apple's
+    // signature there, runs the licence and first launch from there and moves it into
+    // /Applications last. Its text travels with the install, never as a file in macOS.
+    std::string xcode_root_sh;
+    {
+        std::ifstream in(root_ + "\\src\\wsm-guest\\agent\\hermit-xcode-root.sh", std::ios::binary);
+        xcode_root_sh.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        std::erase(xcode_root_sh, '\r');
+    }
+    if (xcode_root_sh.empty()) { fail("hermit-xcode-root.sh is missing from this Hermit install."); return; }
     // 2. Copy in. A folder (.app on Windows) is packed first; it can't be copied as one file.
     const std::string display_name = utf8_filename(path);
     set(20, "Copying " + display_name);
@@ -348,16 +353,13 @@ void AppInstaller::run(uint64_t job, std::string path, bool open_after, bool bui
 
     // 3. Install inside macOS.
     set(45, "Installing");
-    // P4 X1: the Xcode licence consent travels as environment (wsm-install.sh's xcode_first_launch).
+    // P4 X1: the Xcode licence consent travels as environment (hermit-xcode-root.sh's licence step).
     install_cmd = "export HERMIT_INSTALL_SHA256=" + sha + "\nexport HERMIT_INSTALL_SIZE=" + std::to_string(size.QuadPart) + "\n" +
+                  "export HERMIT_JOB=" + std::to_string(job) + "\n" +
                   std::string(xcode_license ? "export WSM_XCODE_LICENSE=accept\n" : "") +
-                  (xcode_license && ios_platform ? "export WSM_XCODE_IOS=1\n" : "") +
+                  "HERMIT_XCODE_ROOT_SH=" + guest_shell_quote(xcode_root_sh) + "\n" +
                   "set -- " + guest_shell_quote(home + "/inbox/" + remote_name) + " " + guest_shell_quote(home + "/icons") + "\n";
     remove_after = "rm -f ~/" + inbox + "/" + guest_shell_quote(remote_name);   // as the user, its own file
-    // M-28.1, M-28.5: a .xip (Apple's Xcode archive) never goes through wsm-install.sh: root
-    // unpacks, checks and installs it with hermit-xcode-root.sh (below).
-    if (lower(remote_name).size() > 4 && lower(remote_name).compare(remote_name.size() - 4, 4, ".xip") == 0)
-        xip_in_guest = guest_shell_quote(home + "/inbox/" + remote_name);
     }
     struct Found { std::string id, name, ver, app, png; };
     std::vector<Found> found;
@@ -378,36 +380,17 @@ void AppInstaller::run(uint64_t job, std::string path, bool open_after, bool bui
     const auto run_install = [&](const std::string& prelude) {
         return streamer_.root_script("wsm-install.sh", prelude, nullptr, kAppInstallTimeoutMs, on_line);
     };
-    int rc = 0;
-    if (xip_in_guest.empty()) rc = run_install(install_cmd);
-    else {
-        // As root, under env -i, from a script sent inline: unpack into a root-only stage, check
-        // Apple's signature of the whole bundle there, run xcodebuild only from there, then move
-        // Xcode into /Applications. It prints "XCODE /Applications/<name>.app".
-        std::string script;
-        {
-            std::ifstream in(root_ + "\\src\\wsm-guest\\agent\\hermit-xcode-root.sh", std::ios::binary);
-            script.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-        }
-        if (script.empty()) { last_error = "hermit-xcode-root.sh is missing from this Hermit install"; rc = 1; }
-        else {
-            rc = run_guest(xcode_root_command(script, {}) + " " + xip_in_guest + " " + std::to_string(job) +
-                           " \"$(/usr/bin/id -un)\" " + (xcode_license ? "accept" : "no"));
-        }
-        if (rc == 0 && xcode_src.empty()) { last_error = "Xcode was not reported as installed"; rc = 1; }
-        if (rc == 0 && !cancel_.load() && xcode_license && ios_platform) {
-            // As the user, like before; its PID lets cancel() stop only this download.
-            percent = 80;
-            set(percent, "Downloading the iOS platform for Xcode (several GB)");
-            const std::string pid = "~/" + streamer_.guest_cache() + "/xcode-" + std::to_string(job) + ".pid";
-            if (run_guest("xcodebuild -downloadPlatform iOS -architectureVariant universal >/dev/null 2>&1 & echo $! > " + pid +
-                          "; wait $!; rc=$?; rm -f " + pid + "; exit $rc") != 0 && !cancel_.load())
-                set(percent, "The iOS platform download failed; run: xcodebuild -downloadPlatform iOS -architectureVariant universal");
-        }
-        if (rc == 0 && !cancel_.load())   // its icon and APP line, as for an app that ships with macOS
-            rc = run_install("set -- --builtin " + guest_shell_quote(xcode_src) + " " + guest_shell_quote(home + "/icons") + "\n");
-    }
+    int rc = run_install(install_cmd);
     if (!remove_after.empty()) streamer_.guest_exec(remove_after, nullptr, 20000);
+    if (rc == 0 && !xcode_src.empty() && !cancel_.load() && xcode_license && ios_platform) {
+        // As the user, like before; its PID lets cancel() stop only this download.
+        percent = 80;
+        set(percent, "Downloading the iOS platform for Xcode (several GB)");
+        const std::string pid = "~/" + cache + "/xcode-" + std::to_string(job) + ".pid";
+        if (run_guest("xcodebuild -downloadPlatform iOS -architectureVariant universal >/dev/null 2>&1 & echo $! > " + pid +
+                      "; wait $!; rc=$?; rm -f " + pid + "; exit $rc") != 0 && !cancel_.load())
+            set(percent, "The iOS platform download failed; run: xcodebuild -downloadPlatform iOS -architectureVariant universal");
+    }
     if (cancel_.load()) { fail(kCancelled); return; }   // a finished Xcode joins the library by the app sync
     if (rc != 0 || found.empty()) {
         const std::string why = install_failure_reason(rc, last_error);

@@ -25,7 +25,7 @@ typeset -a installed
 
 # >>> sh-testable (POSIX sh only between these markers: tests/hermit-install-xcode-tests.sh runs it)
 # The host may close this ssh session (its time limit) while ditto still runs: the next STAGE line
-# then hit a closed pipe and SIGPIPE ended the script before xcode_first_launch (P7-S1), so ignore
+# then hit a closed pipe and SIGPIPE ended the script before root's Xcode step (P7-S1), so ignore
 # PIPE and HUP; writes just fail and the install, Xcode's first launch included, runs to its end.
 # xcodebuild's own output goes to /dev/null (the host reads only STAGE/ERROR/APP lines).
 trap '' PIPE HUP
@@ -51,42 +51,22 @@ take_input() {
     fi
     input=$copy
 }
-# Xcode: select it, allow debugging, and, only with the licence consent, accept the licence and
-# install the first-launch components now (otherwise the first open shows a licence sheet and an
-# "Install additional components" prompt, which sat behind other windows or ended with Xcode
-# quitting). The environment carries the consent (P4 X1):
-#   WSM_XCODE_LICENSE=accept  xcodebuild -license accept and -runFirstLaunch. The Manager's
-#                             drop-in sends it by default (owner, Q-P4-2); hmt --xcode-install
-#                             only with --accept-license.
-#   WSM_XCODE_IOS=1           also the iOS platform (simulator runtime, several GB), with consent.
-xcode_first_launch() {
-    dev="$1/Contents/Developer"
-    stage "Preparing Xcode for its first launch"
-    sudo xcode-select -s "$dev" >/dev/null 2>&1
-    if [ "${WSM_XCODE_LICENSE-}" = accept ]; then
-        sudo "$dev/usr/bin/xcodebuild" -license accept >/dev/null 2>&1
-        sudo "$dev/usr/bin/xcodebuild" -runFirstLaunch >/dev/null 2>&1 || true
-        if [ "${WSM_XCODE_IOS-}" = 1 ]; then
-            stage "Downloading the iOS platform for Xcode (several GB)"
-            as_user "$dev/usr/bin/xcodebuild" -downloadPlatform iOS -architectureVariant universal >/dev/null 2>&1 || stage "The iOS platform download failed; run: xcodebuild -downloadPlatform iOS -architectureVariant universal"
-        fi
-    else
-        stage "Xcode is installed. Open it once in macOS to accept its licence."
-    fi
-    sudo /usr/sbin/DevToolsSecurity -enable >/dev/null 2>&1
-    sudo dseditgroup -o edit -a wsm -t user _developer >/dev/null 2>&1
+# Xcode, from a .xip, .dmg or .zip, never goes through install_app (security review M-28.1,
+# M-28.5): hermit-xcode-root.sh (hermitd sends its text in HERMIT_XCODE_ROOT_SH; it is never a
+# file in macOS) gets root's own copy of the .xip, or the Xcode.app root found in its own work
+# folder, under env -i with a system PATH. It unpacks or copies it into a root-only stage, checks
+# Apple's signature there, runs the licence and first-launch steps from there (only with the
+# consent, WSM_XCODE_LICENSE=accept) and moves Xcode into /Applications last. Sets xcode_app.
+is_xcode() {
+    [ "$("${WSM_PLISTBUDDY:-/usr/libexec/PlistBuddy}" -c 'Print :CFBundleIdentifier' "$1/Contents/Info.plist" 2>/dev/null)" = com.apple.dt.Xcode ]
 }
-
-# True when the app's main executable runs on this Intel runtime (has x86_64 code, or lipo can't
-# tell). Xcode 27 may be Apple silicon only: check before copying 10+ GB into /Applications.
-intel_runnable() {
-    plist="$1/Contents/Info.plist"
-    exe=$("${WSM_PLISTBUDDY:-/usr/libexec/PlistBuddy}" -c "Print :CFBundleExecutable" "$plist" 2>/dev/null)   # tests set WSM_PLISTBUDDY
-    [ -n "$exe" ] || return 0
-    archs=$(lipo -archs "$1/Contents/MacOS/$exe" 2>/dev/null)
-    case $archs in ''|*x86_64*) return 0 ;; esac
-    echo "ERROR ${1##*/} is built only for Apple silicon Macs ($archs) and can't run in Hermit" >&2
-    return 1
+xcode_root() {
+    [ -n "${HERMIT_XCODE_ROOT_SH-}" ] || { echo "ERROR hermit-xcode-root.sh did not come with the install" >&2; return 1; }
+    licence=no; [ "${WSM_XCODE_LICENSE-}" = accept ] && licence=accept
+    xout=$(/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/sh -c "$HERMIT_XCODE_ROOT_SH" hermit-xcode-root.sh \
+           "$1" "${HERMIT_JOB:-$$}" "${HERMIT_USER:-wsm}" "$licence") || return 1
+    xcode_app=${xout#XCODE }
+    printf 'XCODE %s\n' "$xcode_app"   # the host downloads the iOS platform for it (as the user)
 }
 # <<< sh-testable
 as_user mkdir -p "$icons"
@@ -118,7 +98,6 @@ fixup_app() {
         stage "Repairing the signature of ${a:t:r}"
         sudo codesign --force --deep --sign - "$a" >/dev/null 2>&1 || true
     fi
-    [[ "$bid" == com.apple.dt.Xcode ]] && xcode_first_launch "$a"
     # Register with Launch Services so `open -b <id>` finds it at once.
     as_user /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$a" >/dev/null 2>&1 &!
     return 0
@@ -151,7 +130,8 @@ handle_dir() {              # install the apps (or else packages) found in a fol
         # treat something already in /Applications as the thing to install.
         [[ -L "$a" || -L "${a:h}" ]] && continue
         [[ "${a:A}" == /Applications/* ]] && continue
-        install_app "$a"; found=1
+        if is_xcode "$a"; then xcode_root "$a" || exit 1; installed+=("$xcode_app"); else install_app "$a"; fi
+        found=1
     done
     (( found )) && return 0
     for p in "$d"/*.pkg "$d"/*.mpkg "$d"/*/*.pkg "$d"/*/*.mpkg; do
@@ -182,15 +162,7 @@ handle_file() {
             ditto -x -k "$x" "$out" || fail "the archive couldn't be unpacked"
             rm -rf "$out/__MACOSX"
             handle_dir "$out" ;;
-        *.xip)
-            # Apple's signed archives (Xcode from developer.apple.com). Expanding Xcode takes a
-            # while and needs ~3x the archive's size free.
-            stage "Unpacking ${x:t:r} (this can take a while)"
-            local out="$work/xip${RANDOM}"; mkdir -p "$out"
-            ( cd "$out" && xip --expand "$x" >&2 ) || fail "the archive couldn't be unpacked"
-            rm -f "$x"   # root's own copy (take_input)
-            for a in "$out"/*.app; do intel_runnable "$a" || exit 1; done
-            handle_dir "$out" ;;
+        *.xip)  xcode_root "$x" || exit 1; installed+=("$xcode_app") ;;   # Apple ships only Xcode as .xip
         *.tar|*.tar.gz|*.tgz|*.tar.bz2|*.tar.xz)
             stage "Unpacking"
             local out="$work/tar${RANDOM}"; mkdir -p "$out"

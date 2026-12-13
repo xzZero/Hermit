@@ -1,18 +1,20 @@
 #!/bin/sh
-# Hermit 0.3.2 (security review M-28.1, M-28.5): installs Xcode from a .xip as root. The host
-# sends this file on stdin to a root /bin/sh started under "env -i" with a system PATH
-# (xcode_root_command in xcode_xip.hpp), so root never runs a file or a shell start-up file the
+# Hermit 0.3.2 (security review M-28.1, M-28.5): installs Xcode as root. hermitd sends this text
+# with wsm-install.sh (HERMIT_XCODE_ROOT_SH), which runs as root and starts it with /bin/sh under
+# "env -i" with a system PATH (xcode_root), so root never runs a file or a shell start-up file the
 # macOS user can change.
 #
-#   sh -s -- <Xcode .xip> <job> <user> <accept|no>
+#   sh -c "$script" hermit-xcode-root.sh <Xcode .xip | Xcode.app> <job> <user> <accept|no>
 #
-# Root unpacks the .xip itself into a root-only stage folder, checks the whole bundle against
+# The input is root's own: its copy of the user's .xip (take_input), or the Xcode.app root found
+# in an opened .dmg or an unpacked .zip in its own work folder.
+# Root unpacks the .xip (or copies the app) into a root-only stage folder, checks the whole bundle against
 # Apple's signature there (codesign --deep), runs xcodebuild's licence and first-launch steps from
 # there, and moves Xcode into /Applications (which admins can write) only as the last step. Nothing
 # root runs comes from a path the user can write.
 # Output: STAGE/ERROR lines on stderr. Exit 0 when /Applications/<name>.app is in place.
 set -u
-xip=${1-} job=${2-} user=${3-} licence=${4-}
+src=${1-} job=${2-} user=${3-} licence=${4-}
 apps=${HERMIT_APPS_DIR:-/Applications}                   # tests set these three; "env -i" clears them
 stage_root=${HERMIT_STAGE_ROOT:-/Library/Hermit/xcode-stage}
 plistbuddy=${HERMIT_PLISTBUDDY:-/usr/libexec/PlistBuddy}
@@ -23,8 +25,11 @@ drop_stage() { case $stage in "$stage_root"/[0-9]*) rm -rf "$stage" ;; esac; }
 fail() { echo "ERROR $*" >&2; drop_stage; exit 1; }
 case $job in ''|*[!0-9]*) fail "bad job number" ;; esac
 case $user in ''|*[!a-z0-9_]*) fail "bad user name" ;; esac
-case $xip in *.xip) ;; *) fail "not a .xip: $xip" ;; esac
-[ -f "$xip" ] || fail "the .xip is missing"
+case $src in
+    *.xip) [ -f "$src" ] && [ ! -L "$src" ] || fail "the .xip is missing" ;;
+    *.app) [ -d "$src" ] && [ ! -L "$src" ] || fail "the app is missing" ;;
+    *) fail "not a .xip or an app: $src" ;;
+esac
 
 # The stage: its parent (/Library/Hermit) root-owned and writable only by root, the stage root
 # root:wheel mode 700; neither may be a link.
@@ -41,8 +46,12 @@ stage=$stage_root/$job
 rm -rf "$stage"
 (umask 077 && mkdir "$stage") || fail "couldn't make $stage"
 
-stage "Unpacking ${xip##*/} (this can take a while)"
-(cd "$stage" && xip --expand "$xip" >/dev/null) || fail "the archive couldn't be unpacked"
+case $src in
+    *.xip) stage "Unpacking ${src##*/} (this can take a while)"
+           (cd "$stage" && xip --expand "$src" >/dev/null) || fail "the archive couldn't be unpacked" ;;
+    *)     stage "Copying ${src##*/} (this can take a while)"
+           ditto "$src" "$stage/${src##*/}" || fail "${src##*/} couldn't be copied" ;;
+esac
 set -- "$stage"/*.app
 [ $# = 1 ] && [ -d "$1" ] || fail "the archive does not hold one app"
 app=$1 name=${1##*/}

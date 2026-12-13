@@ -81,6 +81,11 @@ inline XcodeXipCheck check_xcode_xip(const std::string& file_name, const std::st
 inline bool is_unc_path(const std::string& utf8) {
     return utf8.size() >= 2 && (utf8[0] == '\\' || utf8[0] == '/') && (utf8[1] == '\\' || utf8[1] == '/');
 }
+// A UNC path, or a drive letter mapped to a network share. Checked before the file is opened.
+inline bool is_network_path(const std::string& utf8) {
+    const std::filesystem::path p(std::u8string(reinterpret_cast<const char8_t*>(utf8.data()), utf8.size()));
+    return is_unc_path(utf8) || (p.has_root_name() && GetDriveTypeW((p.root_name().wstring() + L"\\").c_str()) == DRIVE_REMOTE);
+}
 
 struct XcodeFileCheck : XcodeXipCheck {
     uint64_t free_bytes = 0;
@@ -93,7 +98,7 @@ struct XcodeFileCheck : XcodeXipCheck {
 inline XcodeFileCheck check_xcode_file(const std::string& utf8, const std::string& storage_root) {
     XcodeFileCheck r;
     const std::filesystem::path p(std::u8string(reinterpret_cast<const char8_t*>(utf8.data()), utf8.size()));
-    if (is_unc_path(utf8) || (p.has_root_name() && GetDriveTypeW((p.root_name().wstring() + L"\\").c_str()) == DRIVE_REMOTE)) {
+    if (is_network_path(utf8)) {
         r.error = "That file is on another computer. Copy the .xip to a drive of this PC first.";
         return r;
     }
@@ -115,17 +120,6 @@ inline XcodeFileCheck check_xcode_file(const std::string& utf8, const std::strin
     const auto name = p.filename().u8string();
     static_cast<XcodeXipCheck&>(r) = check_xcode_xip(std::string(name.begin(), name.end()), head, ec ? 0 : size, r.free_bytes);
     return r;
-}
-
-// M-28.1: the guest command that runs hermit-xcode-root.sh as root: the script goes inline
-// (base64), never as a file the macOS user can change, to /bin/sh under "env -i" with a system
-// PATH (no start-up file, no inherited environment). Today the root step is the runtime user's
-// passwordless sudo; once #27 (root channel) is on main, only this prefix changes to its runner.
-inline std::string xcode_root_command(const std::string& script, const std::vector<std::string>& args) {
-    std::string cmd = "sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/sh -c "
-                      "'printf %s \"$0\" | /usr/bin/base64 -D | /bin/sh -s -- \"$@\"' " + guest_command_base64(script);
-    for (const auto& a : args) cmd += " " + guest_shell_quote(a);
-    return cmd;
 }
 
 // An Xcode chosen in the setup wizard waits in this file (its UTF-8 path) until macOS is set up;
