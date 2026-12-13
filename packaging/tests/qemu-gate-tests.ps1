@@ -145,9 +145,9 @@ try {
     }
     if (-not ($real.provenance -eq 'runner' -and @($real.source_runs).Count -ge 2) -and
         -not ($real.provenance -eq 'local' -and @($real.local_pin.builds).Count -ge 2 -and -not $real.source_runs)) { Write-Output 'FAIL real manifest provenance is not a runner pin with 2+ runs or a local pin with 2+ builds'; $failures++ }
-    if ($real.stripped_sha256 -ne '16ee9f4ab1dd5bc056bcade3bff4ea84fe15135a9c0ccb203497a459a16044d3') { Write-Output 'FAIL real manifest stripped_sha256 changed'; $failures++ }
-    # FL1: the runner pin 16ee9f4a (Hermit 0.3.2) was built with today's patch list, reset-state,
-    # UsbDk, the usb-kbd key table and its Consumer Control interface included, so the gate must not refuse it for its patches (the fake exe fails on its hash).
+    if ($real.stripped_sha256 -ne 'f1766b2e3b19f7bafaaf0f56a24ec8d03f4f6023c8bbc2a5dcab4d6cefeb6eec') { Write-Output 'FAIL real manifest stripped_sha256 changed'; $failures++ }
+    # FL1: the runner pin f1766b2e (Hermit 0.3.2) was built with today's patch list, reset-state,
+    # UsbDk, the usb-kbd key table, its Consumer Control interface and held-key fix included, so the gate must not refuse it for its patches (the fake exe fails on its hash).
     if ($real.provenance -eq 'runner') {
         $realDir = Split-Path -Parent $PSScriptRoot
         $why = try { & $gate -QemuExe $patched -Manifest (Join-Path $realDir 'qemu-manifest.json') -Sources (Join-Path $realDir 'patches\QEMU-SOURCES.txt') -PatchDir (Join-Path $realDir 'patches'); '' } catch { $_.Exception.Message }

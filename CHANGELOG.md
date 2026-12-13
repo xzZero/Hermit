@@ -10,6 +10,9 @@ User notes: [docs/release/0.3.2-notes.md](docs/release/0.3.2-notes.md).
   keyboard page (0x80/0x81), which macOS ignores; the new `qemu-hid-consumer-volume.patch` gives
   it a second HID interface, Consumer Control, that sends Volume Increment/Decrement. The boot
   keyboard interface keeps its descriptors and reports. QEMU is re-pinned.
+- Keyboard: a key held while macOS starts (setup's Cmd+R for Recovery) no longer stays held
+  afterwards. QEMU's USB keyboard queued every repeat of a held key, so its queue filled and the
+  release was dropped; `qemu-hid-held-keys.patch` queues a held key's down only once.
 
 ## 0.3.1
 
