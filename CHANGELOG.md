@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.1 (unreleased)
+
+User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
+
+### Fixes
+
+- Keyboard: F13-F15 and F17-F19 reach macOS as themselves. QEMU's USB keyboard reported
+  F13-F15 as F17-F19 and dropped F16-F19; each key now goes as the QEMU key code that lands on
+  its own USB key. The Menu key is sent as the PC Application key instead of being dropped
+  (L-601). F16 and F20-F24 cannot be sent through QEMU's USB keyboard and are not sent.
+
 ## 0.3.0 (unreleased)
 
 First Hermit release: a fork of WSM 0.2.6 that runs macOS in QEMU with WHPX and shows Mac apps

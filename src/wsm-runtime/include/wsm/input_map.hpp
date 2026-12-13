@@ -70,7 +70,16 @@ inline std::vector<std::string> wheel_items(WheelSteps s, bool natural, bool shi
 inline std::string vk_to_qcode(uint32_t vk) {
     if (vk >= 'A' && vk <= 'Z') return std::string(1, static_cast<char>(vk - 'A' + 'a'));
     if (vk >= '0' && vk <= '9') return std::string(1, static_cast<char>(vk));
-    if (vk >= VK_F1 && vk <= VK_F24) return "f" + std::to_string(vk - VK_F1 + 1);   // F13-F24: P6 N3
+    if (vk >= VK_F1 && vk <= VK_F12) return "f" + std::to_string(vk - VK_F1 + 1);
+    // L-601: QEMU's usb-kbd turns a qcode into a HID usage through a scancode table that
+    // disagrees with its qcode map (hw/input/hid.c): qcode f13 reaches macOS as F17. These are
+    // the qcodes that land on F13-F15 and F17-F19; F16 and F20-F24 have none. (macOS itself
+    // makes F14 and F15 brightness keys, as with a PC keyboard.)
+    switch (vk) {
+        case VK_F13: return "kp_equals";  case VK_F14: return "f20";  case VK_F15: return "lf";
+        case VK_F17: return "f13";        case VK_F18: return "f14";  case VK_F19: return "f15";
+        default: if (vk >= VK_F13 && vk <= VK_F24) return {};
+    }
     if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) return "kp_" + std::to_string(vk - VK_NUMPAD0);
     switch (vk) {
         case VK_RETURN: return "ret";       case VK_TAB: return "tab";
@@ -103,7 +112,7 @@ inline std::string vk_to_qcode(uint32_t vk) {
         case VK_VOLUME_MUTE: return "audiomute";       case VK_VOLUME_DOWN: return "volumedown";
         case VK_VOLUME_UP: return "volumeup";          case VK_MEDIA_PLAY_PAUSE: return "audioplay";
         case VK_MEDIA_NEXT_TRACK: return "audionext";  case VK_MEDIA_PREV_TRACK: return "audioprev";
-        case VK_APPS: return "menu";                   case VK_SNAPSHOT: return "print";
+        case VK_APPS: return "compose";                case VK_SNAPSHOT: return "print";   // L-601: usb-kbd drops qcode menu
         case VK_SCROLL: return "scroll_lock";          case VK_PAUSE: return "pause";
         case VK_NUMLOCK: return "num_lock";
         default: return {};
