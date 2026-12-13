@@ -95,13 +95,17 @@ try {
     }
 
     # The installer packs the same stage as the zip; it is unpacked only by a tool already on PATH.
+    # On CI (release.yml puts a pinned innoextract on PATH) a missing tool fails instead of skipping.
     $innoextract = Get-Command innoextract -ErrorAction SilentlyContinue
-    if ($innoextract) {
+    if ($innoextract -or $env:CI) {
         Step "installer: $setupName unpacks with innoextract" {
+            if (-not $innoextract) { return 'innoextract is not on PATH; on CI the installer must be unpacked and scanned, not skipped' }
             $setup = Join-Path $Dir $setupName
             if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) { return "missing $setupName" }
             & $innoextract.Source --silent --output-dir (Join-Path $work 'setup') $setup | Out-Null
             if ($LASTEXITCODE -ne 0) { "innoextract failed with exit code $LASTEXITCODE" }
+            # An unpack that yields no {app} files would make the secrets scan below vacuous.
+            elseif (-not (Test-Path -LiteralPath (Join-Path $work 'setup\app\bin\hmt.exe') -PathType Leaf)) { "$setupName unpacked without app\bin\hmt.exe" }
         }
     } else {
         Write-Host "SKIP installer: innoextract is not on PATH, so $setupName is not unpacked or scanned (the zip holds the same stage)"

@@ -11,6 +11,11 @@ User notes: [docs/release/0.3.2-notes.md](docs/release/0.3.2-notes.md).
   (L-810). `reims-ctl --version` now names the reims-vgpu commit it was built from, and Hermit
   checks the whole line. The GPU option ROM and kexts are reims-vgpu's own prebuilt files at the
   same commit (unchanged bytes). The release build no longer downloads anything from WSM.
+- The release workflow now unpacks `Hermit-Setup-<version>.exe` with innoextract and scans its
+  files for secrets, as it does the zip. innoextract is MSYS2's CLANG64 build
+  (1.9.r82.6e9e34e-5, which reads Inno Setup 6.7 installers), pinned by SHA-256 with its
+  boost-libs. Earlier releases skipped this check because no innoextract was on the runner;
+  `packaging/verify-release.ps1` now fails instead of skipping when it runs on CI without one.
 
 ## 0.3.1
 
