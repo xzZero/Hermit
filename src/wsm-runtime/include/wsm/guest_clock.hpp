@@ -9,8 +9,8 @@
 
 namespace wsm::runtime {
 
-// "sudo -n /bin/date -u MMDDhhmmCCYY.SS" with the host's UTC time when guest and host differ by
-// 2 s or more; nullopt otherwise.
+// "/bin/date -u MMDDhhmmCCYY.SS" (a root command: WindowStreamer::quick_root) with the host's UTC
+// time when guest and host differ by 2 s or more; nullopt otherwise.
 inline std::optional<std::string> clock_fix_command(int64_t host_utc_s, int64_t guest_utc_s) {
     const int64_t d = host_utc_s - guest_utc_s;
     if (d > -2 && d < 2) return std::nullopt;
@@ -18,7 +18,7 @@ inline std::optional<std::string> clock_fix_command(int64_t host_utc_s, int64_t 
     std::tm tm{};
     if (gmtime_s(&tm, &t) != 0) return std::nullopt;
     char buf[64];
-    std::snprintf(buf, sizeof(buf), "sudo -n /bin/date -u %02d%02d%02d%02d%04d.%02d", tm.tm_mon + 1, tm.tm_mday, tm.tm_hour,
+    std::snprintf(buf, sizeof(buf), "/bin/date -u %02d%02d%02d%02d%04d.%02d", tm.tm_mon + 1, tm.tm_mday, tm.tm_hour,
                   tm.tm_min, tm.tm_year + 1900, tm.tm_sec);
     return std::string(buf);
 }

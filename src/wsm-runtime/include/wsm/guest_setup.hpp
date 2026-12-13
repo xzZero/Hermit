@@ -41,8 +41,8 @@ std::string guest_setup_stdin(const GuestSetupFiles& files, const std::vector<Sh
                               const std::string& token, uint16_t api_port, const std::string& version,
                               const HostProxy& proxy = {}, bool git_credentials = false);
 
-// Runs ssh -T <guest options> -- wsm@127.0.0.1 "/bin/sh -s" with stdin_text on stdin. Returns the
-// exit code; -1 when ssh could not start; 255 after timeout_ms (ssh is then killed).
+// Runs ssh -T <guest options> -- <g.login> "/bin/sh -s" (as root through sudo when g.as_root) with
+// stdin_text on stdin. Returns the exit code; -1 when ssh could not start; 255 after timeout_ms (ssh is then killed).
 int run_guest_setup(const GuestSsh& g, const std::string& stdin_text, DWORD timeout_ms = 60000);
 
 // Security review I1: a guest output line is kept to this many bytes; the rest of it is dropped,

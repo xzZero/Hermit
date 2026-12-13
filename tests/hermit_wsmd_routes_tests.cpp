@@ -572,6 +572,41 @@ static int run(const std::filesystem::path& root_path, const std::filesystem::pa
         CHECK(post("/api/instances/export", R"({"name":"sonoma","file":"relative.tar"})").status == 400);
         CHECK(post("/api/instances/import", R"({"name":"sonoma","file":"C:\\x.tar"})").status == 409);   // name taken
         CHECK(post("/api/instances/import-in-place", R"({"name":"new-1","dir":"C:\\no-such-hermit-dir"})").status == 400);
+        // An import not yet repaired is refused at once, not after hmt's 10-minute wait for its guest.
+        const auto needs_repair = runtime.current().config_dir() / "needs-repair";
+        std::ofstream(needs_repair) << "";
+        auto start = post("/api/vm/start", "{}");
+        CHECK(start.status == 409);
+        CHECK(start.body.find(runtime.current().name + " was imported and needs one repair first: run hmt --repair " +
+                              runtime.current().name) != std::string::npos);
+        const auto job_result = [&](const wsm::http::HttpResponse& started) {
+            nlohmann::json t;
+            if (started.status != 202) return t;
+            const auto id = nlohmann::json::parse(started.body).at("job").get<uint64_t>();
+            for (int i = 0; i < 300; ++i) {
+                t = nlohmann::json::parse(router.dispatch(req("GET", "/api/jobs?id=" + std::to_string(id), H)).body);
+                if (t.at("state") != "running") break;
+                Sleep(100);
+            }
+            return t;
+        };
+        // Once the marker is gone (a repair's success), the same start is a job again.
+        fs::remove(needs_repair);
+        start = post("/api/vm/start", "{}");
+        CHECK(start.status == 202);
+        CHECK(job_result(start).value("state", "") == "done");
+        // Unregister removes the marker: in runtime\config for the default name, with the folder otherwise.
+        const auto sonoma = *wsm::runtime::vm_paths(root_path, "sonoma");
+        fs::create_directories(sonoma.config_dir());
+        std::ofstream(needs_repair) << "";
+        std::ofstream(sonoma.needs_repair()) << "";
+        auto set_default = [&](const char* name) { return post("/api/instances/default", nlohmann::json{{"name", name}}.dump()).status; };
+        CHECK(set_default("sonoma") == 200);
+        CHECK(job_result(post("/api/instances/unregister", R"({"name":"hermit-default"})")).at("result").value("ok", false));
+        CHECK(!fs::exists(needs_repair) && fs::exists(root_path / "runtime" / "config" / "runtime-ready.json"));   // not the last one
+        CHECK(set_default("hermit-default") == 200);
+        CHECK(job_result(post("/api/instances/unregister", R"({"name":"sonoma"})")).at("result").value("ok", false));
+        CHECK(!fs::exists(sonoma.needs_repair()));
     }
     {   // P3 R3: the GPU choice, from reims-ctl's list (the fake lists two); applied at the next start.
         auto post = [&](const std::string& body) { return router.dispatch(req("POST", "/api/settings/gpu", with(H, json_ct), body)); };
@@ -895,6 +930,49 @@ static int run(const std::filesystem::path& root_path, const std::filesystem::pa
         }
         CHECK(text == "[keyboard]\npreset = mac-style\ntranslateShortcuts = true\n[input]\nscrollDirection = windows\n");
         ctx.apply_scroll = nullptr;
+    }
+    {   // 0.3.2 (L-4.1/L-9.1): [user] passwordlessSudo, on by default. Off only once Hermit's own
+        // privileged login works ("needs one repair" before); applied in macOS first, then saved.
+        const auto profile = root_path / "sudoprofile";
+        fs::create_directories(profile);
+        _putenv_s("USERPROFILE", profile.string().c_str());
+        std::ofstream(profile / ".hermitconfig", std::ios::binary | std::ios::trunc) << "[user]\ndefault = wsm\n";
+        const auto marker = wsm::runtime::privileged_login_marker(root);
+        std::error_code ec;
+        fs::remove(marker, ec);
+        std::vector<bool> applied;
+        int apply_rc = 1;
+        ctx.apply_wsm_sudo = [&](bool on) { applied.push_back(on); return apply_rc; };
+        auto post = [&](const std::string& body) { return router.dispatch(req("POST", "/api/settings/hermitconfig", with(H, json_ct), body)); };
+        auto get = [&] { return nlohmann::json::parse(router.dispatch(req("GET", "/api/settings/hermitconfig", H)).body); };
+        const auto text = [&] {
+            std::ifstream in(profile / ".hermitconfig", std::ios::binary);
+            return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        };
+        auto g = get();
+        CHECK(g.at("values").at("user.passwordlessSudo") == true && g.at("applies").at("user.passwordlessSudo") == "now");
+        CHECK(g.at("privileged_login") == false);
+        auto refused = post(R"({"key":"user.passwordlessSudo","value":false})");
+        CHECK(refused.status == 409 && nlohmann::json::parse(refused.body).at("error").get<std::string>().find("repair") != std::string::npos);
+        CHECK(applied.empty() && text() == "[user]\ndefault = wsm\n");
+        CHECK(post(R"({"key":"user.passwordlessSudo","value":true})").status == 200);   // on: always allowed
+        fs::create_directories(marker.parent_path());
+        std::ofstream(marker) << "_hermit\n";
+        CHECK(get().at("privileged_login") == true);
+        auto off = post(R"({"key":"user.passwordlessSudo","value":false})");
+        CHECK(off.status == 200 && nlohmann::json::parse(off.body).at("applies") == "now");
+        CHECK(applied == (std::vector<bool>{true, false}));
+        CHECK(get().at("values").at("user.passwordlessSudo") == false);
+        CHECK(text() == "[user]\ndefault = wsm\npasswordlessSudo = false\n");
+        apply_rc = -1;   // macOS refused: the file keeps the old value
+        CHECK(post(R"({"key":"user.passwordlessSudo","value":true})").status == 500);
+        CHECK(get().at("values").at("user.passwordlessSudo") == false);
+        apply_rc = 0;    // macOS not running: saved, applied at the next start
+        CHECK(post(R"({"key":"user.passwordlessSudo","value":true})").status == 200);
+        CHECK(get().at("values").at("user.passwordlessSudo") == true);
+        CHECK(post(R"({"key":"user.passwordlessSudo","value":"no"})").status == 400);
+        fs::remove(marker, ec);
+        ctx.apply_wsm_sudo = nullptr;
     }
     {   // C0 (L-314): file access is read with a probe and only opened for the user, never set.
         std::vector<std::string> ran;

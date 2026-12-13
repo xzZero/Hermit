@@ -1,5 +1,7 @@
 #!/bin/sh
-# Hermit guest helpers (P2 C2). hermitd runs this as the runtime user with "sh -s": the host sends
+# Hermit guest helpers (P2 C2). hermitd runs this twice with "sh -s" (0.3.3, review H-27.1): the
+# root part as root over its privileged login, then the user part as the runtime user, so root
+# never writes into the user's home (it would follow the user's links). The host sends
 # the variables below, the payload functions and then this script on stdin, so no secret is in
 # any command line. Idempotent: running it again only updates what changed.
 #
@@ -17,10 +19,13 @@
 #   hermit_payload_hmtpath, hermit_payload_sim, hermit_payload_interop, hermit_payload_boot, hermit_payload_plist,
 #   hermit_payload_git_credential, hermit_payload_raise
 #                        functions that print the files to install
+#   HERMIT_SETUP_PART     "root" (system files), "user" (the files in the user's home: cache
+#                        folder, interop token, ~/.gitconfig block); unset: both (host tests)
 # Host tests only: HERMIT_TEST_ROOT prefixes every absolute path, and HERMIT_SUDO replaces "sudo -n".
 set -u
 root=${HERMIT_TEST_ROOT-}
 sudo=${HERMIT_SUDO-sudo -n}
+part=${HERMIT_SETUP_PART-all}
 mounts=/Users/wsm/Windows   # where the WebDAV share is mounted; each share is a folder in it
 bin=$root/usr/local/hermit/bin
 shims=$root/usr/local/hermit/interop
@@ -40,6 +45,8 @@ install_payload() {
     [ -n "$root" ] || $sudo chown root:wheel "$2"
 }
 
+git_helper=/usr/local/hermit/bin/git-credential-hermit
+if [ "$part" != user ]; then
 $sudo mkdir -p "$bin" "$shims" "$libexec" "$root/etc/paths.d" "$root/Library/Hermit" "$root/Library/LaunchDaemons" || exit 1
 
 install_payload hermit_payload_hmtpath "$bin/hmtpath" 755 || exit 1
@@ -108,6 +115,17 @@ printf '%s\n' "$names" | while IFS= read -r name; do
     $sudo ln -sfn "$mounts/$name" "$link" || exit 1
 done || exit 1
 
+# The Git credential helper (P4 E3, its ~/.gitconfig block is the user part's).
+if [ "${HERMIT_GIT_CREDENTIALS-}" = true ]; then
+    hermit_payload_git_credential_port() { hermit_payload_git_credential | sed "s/@HERMIT_API_PORT@/$HERMIT_API_PORT/g"; }
+    install_payload hermit_payload_git_credential_port "$root$git_helper" 755 ||
+        echo "hermit-guest-setup: warning: Git credential helper not installed" >&2
+else
+    $sudo rm -f "$root$git_helper"
+fi
+fi   # root part
+
+if [ "$part" != root ]; then
 # The host's scratch folder in the guest.
 mkdir -p "$root$HOME/Library/Caches/Hermit" || exit 1
 
@@ -124,23 +142,21 @@ mkdir -p "$root$HOME/.hermit" && chmod 700 "$root$HOME/.hermit" || exit 1
 # install dialog). A failure here only warns (in a subshell): nothing else depends on it.
 (
 gitconfig=$root$HOME/.gitconfig
-git_helper=/usr/local/hermit/bin/git-credential-hermit
 if [ -f "$gitconfig" ] && grep -q '^# >>> hermit >>>$' "$gitconfig"; then
     awk '/^# >>> hermit >>>$/ { skip = 1 } !skip { print } /^# <<< hermit <<<$/ { skip = 0 }' "$gitconfig" > "$tmp/gitconfig" || exit 1
     if [ -s "$tmp/gitconfig" ]; then cat "$tmp/gitconfig" > "$gitconfig" || exit 1
     else rm -f "$gitconfig"; fi   # the block was all of it: Hermit made the file
 fi
 if [ "${HERMIT_GIT_CREDENTIALS-}" = true ]; then
-    hermit_payload_git_credential_port() { hermit_payload_git_credential | sed "s/@HERMIT_API_PORT@/$HERMIT_API_PORT/g"; }
-    install_payload hermit_payload_git_credential_port "$root$git_helper" 755 || exit 1
     # shortcut: a file without a final newline gets one and keeps it when the block goes again;
     # record the original ending if a user reports the extra newline.
     if [ -s "$gitconfig" ] && [ -n "$(tail -c 1 "$gitconfig")" ]; then echo >> "$gitconfig" || exit 1; fi
     printf '# >>> hermit >>>\n[credential]\n\thelper =\n\thelper = %s\n# <<< hermit <<<\n' "$git_helper" >> "$gitconfig" || exit 1
-else
-    $sudo rm -f "$root$git_helper"
 fi
 ) || echo "hermit-guest-setup: warning: Git credential sharing was not fully set" >&2
+fi   # user part
+
+[ "$part" != user ] || { echo "hermit-guest-setup: done"; exit 0; }
 
 # The system proxy follows the host (P4 E2's design): every enabled network service gets the web,
 # secure web and automatic proxy and the bypass list. The marker records that Hermit set them, so

@@ -518,6 +518,13 @@
               <span class="badge" id="cfg-user-default-badge" data-applies="now">Applies now</span>
             </div>
           </div>
+          <div class="row">
+            <div><div class="row-title" id="t-user-sudo">Passwordless sudo for the macOS user</div>
+              <div class="row-sub" id="d-user-sudo">On: sudo in a Mac Terminal needs no password, so any app you run in macOS can make itself an administrator (root) without asking you. Off: sudo asks for the runtime password (macOS instances page). Hermit's own maintenance has its own login and works either way.</div>
+              <div class="row-sub" id="cfg-user-sudo-note" role="status" aria-live="polite"></div>
+              <span class="badge" id="cfg-user-sudo-badge" data-applies="now">Applies now</span></div>
+            <button class="switch" id="cfg-user-sudo" type="button" role="switch" aria-checked="true" aria-labelledby="t-user-sudo" aria-describedby="d-user-sudo cfg-user-sudo-note">On</button>
+          </div>
         </section>
 
         <!-- Devices -->

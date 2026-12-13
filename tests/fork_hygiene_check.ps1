@@ -39,10 +39,6 @@ $hits = foreach ($file in @(if ($dirs) { Get-ChildItem -Path $dirs -Recurse -Fil
         ForEach-Object { '{0}:{1}: {2}' -f $_.Path.Substring($Root.Length + 1), $_.LineNumber, $_.Line.Trim() }
 }
 
-# The release workflow downloads WSM 0.2.6's published installer (SHA-256 pinned) for its
-# runtime binaries; that one upstream URL is intended, not a shared identifier.
-$hits = @($hits | Where-Object { $_ -notmatch '^\.github\\workflows\\release\.yml:\d+: WSM_SETUP_URL: https://github\.com/mxhm11cr/WSM/releases/download/v[0-9.]+/WSM-Setup-[0-9.]+\.exe$' })
-
 # L-17: the root docs users read (SUPPORT.md, SECURITY.md, README.md ...) must not send them to WSM's
 # Discord, nor to WSM's issues, advisories or other pages (github.com/mxhm11cr/WSM/...). The credit
 # links to the upstream repository itself (README.md: github.com/mxhm11cr/WSM, no deeper path) stay.

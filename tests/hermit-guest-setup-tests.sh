@@ -134,6 +134,22 @@ check test "$(readlink "$base/Volumes/Macintosh HD")" = /Users/wsm/Windows/Q
 check test "$(cat "$base/etc/paths.d/hermit")" = /usr/local/hermit/bin
 check test -x "$base/usr/local/hermit/bin/hmtpath" -a ! -L "$base/usr/local/hermit/bin/hmtpath"
 
+# 0.3.3 (review H-27.1): hermitd runs the root part as root and the user part as the user. The
+# root part never touches the user's home (root writing there follows the user's links); the user
+# part never calls sudo.
+rm -rf "$base/home/.hermit" "$base/home/Library"; cp "$base/gitconfig.orig" "$base/home/.gitconfig"
+printf '#!/bin/sh\necho "$*" >> "%s/nosudo.log"\nexit 1\n' "$base" > "$base/bin/nosudo"; chmod +x "$base/bin/nosudo"
+{ echo "HERMIT_SETUP_PART=root"; cat "$first"; } | sh -s > "$base/outr" 2>&1 || { echo "FAIL root part:"; cat "$base/outr"; fail=1; }
+check test ! -e "$base/home/.hermit" -a ! -e "$base/home/Library"
+check cmp -s "$base/home/.gitconfig" "$base/gitconfig.orig"
+check test -x "$base/usr/local/hermit/bin/git-credential-hermit"   # the helper is root's
+{ echo "HERMIT_SETUP_PART=user"; cat "$first"; } | HERMIT_SUDO="$base/bin/nosudo" sh -s > "$base/outu" 2>&1 ||
+    { echo "FAIL user part:"; cat "$base/outu"; fail=1; }
+check test ! -e "$base/nosudo.log"
+check test "$(cat "$base/home/.hermit/interop-token")" = 0123456789abcdef0123456789abcdef
+check test -d "$base/home/Library/Caches/Hermit"
+check test "$(grep -c '^# >>> hermit >>>$' "$base/home/.gitconfig")" = 1
+
 # A bad token stops the script before it changes anything.
 rm -rf "$base/usr"
 sed 's/^HERMIT_TOKEN=.*/HERMIT_TOKEN=nothex/' "$first" | sh -s > /dev/null 2>&1 && { echo "FAIL: bad token accepted"; fail=1; }

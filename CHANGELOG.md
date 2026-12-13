@@ -1,14 +1,33 @@
 # Changelog
 
-## 0.3.1 (unreleased)
+## 0.3.2 (unreleased)
 
-User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
+User notes: [docs/release/0.3.2-notes.md](docs/release/0.3.2-notes.md).
+
+### Security
+
+- Hermit's own privileged login (security review L-4.1/L-9.1): the hidden account `_hermit`
+  (UID 450-499, IsHidden, no usable password), SSH with Hermit's key only (`restrict,pty`, and an
+  sshd `Match User _hermit` block allowing only public keys, checked with `sshd -t`), passwordless
+  sudo for it alone (`/etc/sudoers.d/hermit`). Root commands run in a clean environment
+  (`env -i`, root's HOME, `zsh -f`); root scripts come on stdin, never from the user's folders, and
+  the steps that touch the user's files run as the user (review round 11, H-27.1, M-27.2). The first-boot setup makes it; an existing runtime gets it at
+  its next start over the old way in (`hermit-privileged.sh`), and hermitd uses it only after it
+  checked that it works. Every root command hermitd sends goes over it: guest setup, app installs,
+  developer tools, Xcode's first launch, runtime profile, disk grow and shrink, password change,
+  `hmt -u <other user>`, app launch (`launchctl asuser`), clock fix, shutdown and restart, and the
+  first-boot setup's own root steps.
+- New `[user] passwordlessSudo` (default true), also a switch on Settings > Interop: writes or
+  removes `/etc/sudoers.d/wsm` (checked with `visudo`, one rename). Off is refused until the
+  privileged login works, and the guest script removes the rule only over that login.
 
 ### Build
 
-- `qemu-usbdk-backend.patch` has neutral wording in its one code comment. The QEMU built with it
-  is bit-identical to the 0.3.0 pin (two runner builds); only the patch's SHA-256 in
-  `packaging/qemu-manifest.json` and the GPL source bundle change.
+- `reims-ctl.exe` and `reims-util.exe` are built from their pinned sources on GitHub's runner,
+  bit-identical across two builds and pinned by SHA-256, instead of being copied from WSM 0.2.6
+  (L-810). `reims-ctl --version` now names the reims-vgpu commit it was built from, and Hermit
+  checks the whole line. The GPU option ROM and kexts are reims-vgpu's own prebuilt files at the
+  same commit (unchanged bytes). The release build no longer downloads anything from WSM.
 
 ### Fixes
 
@@ -21,7 +40,40 @@ User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
   Hermit closes that very window through its helper `hmt-raise`. Without the Accessibility
   permission for `hmt-raise`, Hermit raises the app and clicks the red button as before.
 
-## 0.3.0 (unreleased)
+## 0.3.1
+
+User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
+
+User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
+
+### Build
+
+- `qemu-usbdk-backend.patch` has neutral wording in its one code comment. The QEMU built with it
+  is bit-identical to the 0.3.0 pin (two runner builds); only the patch's SHA-256 in
+  `packaging/qemu-manifest.json` and the GPL source bundle change.
+
+### Fixes
+
+- Fullscreen restore near the screen's edges: a left edge at x 0 is pressed after a real pointer
+  move, an edge left short by up to 40 points (Terminal's text rows) gets one more drag, drags the
+  app stops short end after 400 ms still instead of 1.5 s, and a newer placement of the same
+  window stops the one in progress (L-325).
+- A second press within the Windows double-click time on the same covered window no longer ends
+  the first press's hold; it follows the first at once.
+- A Mac window that changes in macOS by more than 20 points without a drag of Hermit's own is
+  logged, with the left button as last sent to macOS (L-610 diagnostics).
+- Keyboard: F13-F24 reach macOS as themselves (L-601). QEMU's USB keyboard mapped F13-F15 to
+  F17-F19 and dropped F16-F24 and Menu; the new `qemu-hid-fkeys.patch` corrects those 13 entries
+  of its key table, and QEMU is re-pinned. The Menu key is sent as the PC Application key.
+- Paths over MAX_PATH (260) work where the LongPathsEnabled policy is off (L-113): the WebDAV
+  share, share checks, storage move and the export file use `\\?\` paths (`wsm::core::long_path`);
+  `windows_to_guest` and `hmtpath` map `\\?\C:\...`. An export stages in a folder above a deep
+  target; import into a folder too deep for tar and QEMU is refused.
+- `--import` and `--import-in-place` leave a `needs-repair` marker in the instance's config
+  folder; a successful repair (or unregister) removes it. While it is there, `/api/vm/start`
+  answers 409 at once, so `hmt <command>` fails with the repair hint instead of a 10-minute wait.
+
+## 0.3.0
 
 First Hermit release: a fork of WSM 0.2.6 that runs macOS in QEMU with WHPX and shows Mac apps
 in their own Windows windows. User notes: [docs/release/0.3.0-notes.md](docs/release/0.3.0-notes.md).

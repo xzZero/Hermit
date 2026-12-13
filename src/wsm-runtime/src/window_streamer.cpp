@@ -19,6 +19,7 @@
 #include "wsm/host_probe.hpp"
 #include "wsm/runtime_sockets.hpp"
 #include "wsm/app_registry.hpp"
+#include "wsm/guest_privileged.hpp"
 #include "wsm/guest_setup.hpp"
 #include "wsm/interop.hpp"
 #include "wsm/share_policy.hpp"
@@ -38,6 +39,7 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <sstream>
 #include <filesystem>
 #include <algorithm>
@@ -269,19 +271,45 @@ WindowStreamer::WindowStreamer(compositor::RootlessCompositor& compositor, std::
 
 WindowStreamer::~WindowStreamer() { stop(); }
 
-std::string WindowStreamer::ssh_base() const {
+std::string WindowStreamer::ssh_base(const std::string& login) const {
     return ssh_tool_command("ssh") + " -i " + quote_arg(ssh_private_key_path(root_)) +
            " -p " + std::to_string(runtime_ssh_port(root_, active_instance(root_))) + " -o IdentitiesOnly=yes -o BatchMode=yes" + ssh_trust_options(root_) + " -o LogLevel=ERROR"
-           " -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 wsm@127.0.0.1 ";
+           " -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 " + login + " ";
 }
 
 int WindowStreamer::guest_exec(const std::string& command, std::string* out, uint32_t timeout_ms,
                                const std::function<void(const std::string&)>& on_line) const {
+    return exec_over("wsm@127.0.0.1", command, out, timeout_ms, on_line, {});
+}
+
+int WindowStreamer::root_exec(const std::string& command, std::string* out, uint32_t timeout_ms,
+                              const std::function<void(const std::string&)>& on_line, const std::string& stdin_text) const {
+    return exec_over(root_login(root_), root_command(command), out, timeout_ms, on_line, stdin_text);
+}
+
+int WindowStreamer::root_script(const std::string& name, const std::string& prelude, std::string* out, uint32_t timeout_ms,
+                                const std::function<void(const std::string&)>& on_line) const {
+    std::ifstream in(std::filesystem::path(root_) / "src" / "wsm-guest" / "agent" / name, std::ios::binary);
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::erase(text, '\r');
+    if (text.empty()) return -1;
+    const bool zsh = text.rfind("#!/bin/zsh", 0) == 0;
+    return root_exec(root_script_command(zsh ? "/bin/zsh -f" : "/bin/sh", name), out, timeout_ms, on_line, prelude + text);
+}
+
+int WindowStreamer::exec_over(const std::string& login, const std::string& remote, std::string* out, uint32_t timeout_ms,
+                              const std::function<void(const std::string&)>& on_line, const std::string& stdin_text) const {
     last_activity_ms_.store(now_ms());
     struct Touch { std::atomic<int64_t>& t; ~Touch() { t.store(now_ms()); } } touch{last_activity_ms_};
     Proc p;
-    if (!spawn(ssh_base() + quote_arg(command), p)) return -1;
+    if (!spawn(ssh_base(login) + quote_arg(remote), p)) return -1;
+    // The remote side reads all of it (cat) before it writes anything, so this cannot block on output.
+    DWORD written = 0;
+    const bool sent = stdin_text.empty() ||
+                      (WriteFile(p.in_w, stdin_text.data(), static_cast<DWORD>(stdin_text.size()), &written, nullptr) &&
+                       written == stdin_text.size());
     CloseHandle(p.in_w); p.in_w = nullptr;
+    if (!sent) { TerminateProcess(p.process, 255); close_proc(p); return -1; }
     // Security review DI1: on_line gets lines cut at kMaxGuestLine; out keeps at most
     // kMaxGuestOutput bytes, and a command that prints more is stopped.
     GuestLines lines(on_line);
@@ -359,14 +387,27 @@ void WindowStreamer::kick() {
 // One SSH session kept open with a shell on the other end: commands run in milliseconds
 // instead of paying for a new SSH connection (~1 s) each time.
 int WindowStreamer::quick(const std::string& command, std::string* out, uint32_t timeout_ms, bool counts_as_activity) {
+    return quick_on(sh_, false, command, out, timeout_ms, counts_as_activity);
+}
+
+int WindowStreamer::quick_root(const std::string& command, std::string* out, uint32_t timeout_ms, bool counts_as_activity) {
+    return quick_on(root_sh_, true, command, out, timeout_ms, counts_as_activity);
+}
+
+int WindowStreamer::quick_on(Shell& sh, bool as_root, const std::string& command, std::string* out, uint32_t timeout_ms,
+                             bool counts_as_activity) {
     if (counts_as_activity) last_activity_ms_.store(now_ms());
-    std::lock_guard<std::mutex> lk(sh_mu_);
+    std::lock_guard<std::mutex> lk(sh.mu);
+    void*& sh_proc_ = sh.proc;
+    void*& sh_in_ = sh.in;
+    void*& sh_out_ = sh.out;
     for (int attempt = 0; attempt < 2; ++attempt) {
         if (!sh_proc_ || WaitForSingleObject(static_cast<HANDLE>(sh_proc_), 0) == WAIT_OBJECT_0) {
             if (sh_proc_) { CloseHandle(static_cast<HANDLE>(sh_in_)); CloseHandle(static_cast<HANDLE>(sh_out_)); CloseHandle(static_cast<HANDLE>(sh_proc_)); }
             sh_proc_ = sh_in_ = sh_out_ = nullptr;
             Proc p;
-            if (!spawn(ssh_base() + quote_arg("exec /bin/zsh -s"), p)) return -1;
+            if (!spawn(as_root ? ssh_base(root_login(root_)) + quote_arg(root_command("exec /bin/zsh -f -s"))
+                               : ssh_base() + quote_arg("exec /bin/zsh -s"), p)) return -1;
             sh_proc_ = p.process; sh_in_ = p.in_w; sh_out_ = p.out_r;
         }
         std::string line = command + " 2>&1; echo \"__WSM_RC__ $?\"\n";
@@ -421,9 +462,9 @@ bool WindowStreamer::launch_app(const std::string& app, std::string& err) {
     int timeout_ms = 30000;
     if (app == "com.apple.dt.Xcode") {
         // Xcode's first launch (also after each update) installs system components and asks for
-        // an administrator password in a dialog. The runtime account has passwordless sudo, so
-        // do it here first (0.2 s check; ~30 s once), and Xcode opens straight to its window.
-        cmd = "xcodebuild -checkFirstLaunchStatus >/dev/null 2>&1 || { sudo -n xcodebuild -license accept; sudo -n xcodebuild -runFirstLaunch; } >/dev/null 2>&1; " + cmd;
+        // an administrator password in a dialog. Hermit runs it as root first (0.2 s check; ~30 s
+        // once), and Xcode opens straight to its window.
+        cmd = "xcodebuild -checkFirstLaunchStatus >/dev/null 2>&1 || { xcodebuild -license accept; xcodebuild -runFirstLaunch; } >/dev/null 2>&1; " + cmd;
         timeout_ms = 300000;
     }
     int64_t asked_ms = 0;   // 0: a window of the app already shows
@@ -438,7 +479,7 @@ bool WindowStreamer::launch_app(const std::string& app, std::string& err) {
         if (!visible) pending_launches_[app] = asked_ms = now_ms();
     }
     std::string out;
-    int rc = quick(cmd, &out, timeout_ms);
+    int rc = quick_root(cmd, &out, timeout_ms);
     if (rc != 0) {
         { std::lock_guard<std::mutex> lock(mu_); pending_launches_.erase(app); }
         err = out.empty() ? ("exit " + std::to_string(rc)) : out; return false;
@@ -459,7 +500,7 @@ bool WindowStreamer::launch_app(const std::string& app, std::string& err) {
             }
             if (!running_.load() || !should_relaunch(asked_ms, now_ms(), has_window, 0)) return;
             stream_log(root_) << "relaunch " << app << ": no window after 45 s\n";
-            quick(gui_open_command(app), nullptr, 30000);
+            quick_root(gui_open_command(app), nullptr, 30000);
         });
     }
     return true;
@@ -555,7 +596,9 @@ bool deploy_guest_setup(const std::string& root, bool share_on) {
     namespace fs = std::filesystem;
     const auto files = wsm::runtime::load_guest_setup_files(fs::path(root) / "src" / "wsm-guest" / "agent");
     const std::string token = wsm::runtime::load_or_create_interop_token(root);
-    const auto g = wsm::runtime::guest_ssh_for_root(root);
+    // 0.3.3 (review H-27.1): the system part as root, then the user's own files as the user.
+    const auto g = wsm::runtime::guest_root_ssh_for_root(root);
+    const auto user = wsm::runtime::guest_ssh_for_root(root);
     if (!files || token.empty() || g.ssh_exe.empty() || g.key.empty()) {
         stream_log(root) << "Guest setup skipped: helpers, interop token or ssh missing\n";
         return false;
@@ -564,19 +607,86 @@ bool deploy_guest_setup(const std::string& root, bool share_on) {
     std::vector<wsm::runtime::Share> shares;
     if (share_on && cfg.automount_enabled) shares = wsm::runtime::effective_shares(wsm::runtime::load_shares(root));
     try {
-        const int rc = wsm::runtime::run_guest_setup(g, wsm::runtime::guest_setup_stdin(
+        const std::string in = wsm::runtime::guest_setup_stdin(
             *files, shares, cfg.interop_append_windows_path, token, wsm::product::kApiPort, wsm::kWsmVersion,
             wsm::runtime::effective_proxy(cfg.proxy_mode, cfg.proxy_server, cfg.proxy_bypass, wsm::runtime::read_host_proxy),
-            cfg.interop_enabled && cfg.interop_git_credentials));
+            cfg.interop_enabled && cfg.interop_git_credentials);
+        const int rc = wsm::runtime::run_guest_setup(g, "HERMIT_SETUP_PART=root\n" + in);
+        const int urc = rc == 0 ? wsm::runtime::run_guest_setup(user, "HERMIT_SETUP_PART=user\n" + in) : -1;
         // hermitd's stderr reaches no one: the result goes to the log.
-        stream_log(root) << "Guest setup (helpers, share links, interop token) exited with " << rc << "\n";
-        return rc == 0;
+        stream_log(root) << "Guest setup (helpers, share links, interop token) exited with " << rc << ", user part " << urc << "\n";
+        return rc == 0 && urc == 0;
     } catch (const std::invalid_argument& e) {
         stream_log(root) << "Guest setup not sent: " << e.what() << "\n";
         return false;
     }
 }
 } // namespace
+
+namespace {
+// A file of the guest agent folder (or the runtime's public key), CR removed; "" when missing.
+std::string read_text_file(const std::filesystem::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::erase(text, '\r');
+    return text;
+}
+} // namespace
+
+bool WindowStreamer::ensure_privileged_login() {
+    namespace fs = std::filesystem;
+    const auto marker = privileged_login_marker(root_);
+    const bool was_ready = privileged_login_ready(root_);
+    auto priv = guest_ssh_for_root(root_);
+    if (priv.ssh_exe.empty() || priv.key.empty()) return false;
+    priv.login = std::wstring(L"_hermit@127.0.0.1");
+    priv.as_root = true;
+    // The quick_root shell keeps the login it started with: start it again after a change.
+    const auto changed = [&](bool ready) {
+        if (ready == was_ready) return;
+        std::lock_guard<std::mutex> lk(root_sh_.mu);
+        if (root_sh_.proc) TerminateProcess(static_cast<HANDLE>(root_sh_.proc), 0);
+    };
+    const auto works = [&] { return run_guest_setup(priv, "exit 0\n", 20000) == 0; };   // sudo as _hermit
+    const auto ready = [&] {
+        std::ofstream(marker, std::ios::binary | std::ios::trunc) << kPrivilegedUser << "\n";
+        changed(true);
+        return true;
+    };
+    if (works()) return ready();
+    std::error_code ec;
+    fs::remove(marker, ec);
+    changed(false);
+    // A runtime from an older Hermit: make the login over the runtime user's sudo, the only way in.
+    const std::string script = read_text_file(fs::path(root_) / "src" / "wsm-guest" / "agent" / "hermit-privileged.sh");
+    const std::string key = read_text_file(active_vm(root_).guest_dir() / "id_ed25519.pub");
+    int rc = -1;
+    if (!script.empty() && !key.empty()) {
+        GuestSsh user = guest_ssh_for_root(root_);   // marker gone: the runtime user's login
+        user.as_root = true;
+        try { rc = run_guest_setup(user, privileged_setup_stdin(script, key, std::nullopt), 60000); }
+        catch (const std::invalid_argument& e) { stream_log(root_) << "Privileged login not sent: " << e.what() << "\n"; }
+    }
+    stream_log(root_) << "Privileged login setup exited with " << rc << "\n";
+    if (rc == 0 && works()) return ready();
+    stream_log(root_) << "Hermit's privileged login does not work: root commands use the macOS user's sudo, and "
+                         "passwordless sudo can't be turned off until macOS is repaired once\n";
+    return false;
+}
+
+int WindowStreamer::apply_wsm_sudo(bool on) {
+    if (!watching_.load()) return 0;
+    const std::string script = read_text_file(std::filesystem::path(root_) / "src" / "wsm-guest" / "agent" / "hermit-privileged.sh");
+    const auto g = guest_root_ssh_for_root(root_);
+    if (script.empty() || g.ssh_exe.empty() || g.key.empty()) return -1;
+    // "off" over another login is refused by the script itself: Hermit keeps a way in. The key goes
+    // along, so each start also renews _hermit's key, its "no password" and sshd's key-only block.
+    int rc = -1;
+    try { rc = run_guest_setup(g, privileged_setup_stdin(script, read_text_file(active_vm(root_).guest_dir() / "id_ed25519.pub"), on), 30000); }
+    catch (const std::invalid_argument& e) { stream_log(root_) << "Privileged login not sent: " << e.what() << "\n"; }
+    stream_log(root_) << "Passwordless sudo for the macOS user " << (on ? "on" : "off") << ": exit " << rc << "\n";
+    return rc == 0 ? 1 : -1;
+}
 
 void WindowStreamer::request_quit(uint32_t pid, const std::string& bundle) {
     const std::string script = graceful_quit_script(bundle);
@@ -786,7 +896,8 @@ void WindowStreamer::stop() {
             shutdown(static_cast<SOCKET>(sock), SD_BOTH);
     }
     in_cv_.notify_all();
-    if (sh_proc_) TerminateProcess(static_cast<HANDLE>(sh_proc_), 0);
+    for (Shell* sh : {&sh_, &root_sh_})
+        if (sh->proc) TerminateProcess(static_cast<HANDLE>(sh->proc), 0);
     if (vnc_thread_.joinable()) vnc_thread_.join();
     if (watch_thread_.joinable()) watch_thread_.join();
     if (capture_thread_.joinable()) capture_thread_.join();
@@ -862,7 +973,7 @@ void WindowStreamer::watch_loop() {
                 recovered_updater = pid;
                 stream_log(root_)
                     << "Recovering stalled runtime UserAccountUpdater pid " << pid << ", age " << elapsed << "\n";
-                guest_exec(recover_runtime_account_command(pid), nullptr, 15000);
+                root_exec(recover_runtime_account_command(pid), nullptr, 15000);
             }
             Sleep(2000); continue;
         }
@@ -881,7 +992,7 @@ void WindowStreamer::watch_loop() {
                 last_login_reboot = now_ms();
                 stream_log(root_)
                     << "Runtime at the login window for " << age << " s: restarting it to log in automatically\n";
-                guest_exec("sync; sudo -n shutdown -r now", nullptr, 15000);
+                root_exec("sync; shutdown -r now", nullptr, 15000);
                 Sleep(20000);
             }
             Sleep(2000); continue;
@@ -938,18 +1049,24 @@ void WindowStreamer::watch_loop() {
                             // scp doesn't create folders, and cache cleanup inside macOS can remove it.
                             const std::string cache = guest_cache();
                             quick("mkdir -p ~/" + cache + "/icons ~/" + cache + "/inbox", nullptr, 15000);
-                            if (copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-trim.sh", cache + "/wsm-trim.sh")) {
+                            // 0.3.2: every root command below goes over Hermit's own login.
+                            const bool privileged = ensure_privileged_login();
+                            {
                                 std::string out;
-                                int trc = guest_exec("zsh ~/" + cache + "/wsm-trim.sh", &out, 120000);
+                                int trc = root_script("wsm-trim.sh", "", &out, 120000);   // on stdin (H-27.1)
                                 prewarm_apps();
                                 mount_share();
+                                // [user] passwordlessSudo, set at each start (also after a repair, which
+                                // gives the macOS user its passwordless sudo back).
+                                const bool sudo_on = load_hermit_config(hermit_config_path()).user_passwordless_sudo;
+                                if (privileged) apply_wsm_sudo(sudo_on);
+                                else if (!sudo_on)
+                                    stream_log(root_) << "passwordlessSudo = false not applied: repair macOS once\n";
                                 // Signed in: a storage move's new location works (its old copy
                                 // may now be deleted), and a grown disk's space is taken.
                                 mark_move_proven(root_);
-                                run_pending_guest_grow(active_vm(root_).vm_dir(), [this, cache](std::string* grow_out) {
-                                    if (!copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-grow-disk.sh", cache + "/wsm-grow-disk.sh"))
-                                        return -1;
-                                    return guest_exec("sh ~/" + cache + "/wsm-grow-disk.sh", grow_out, 180000);
+                                run_pending_guest_grow(active_vm(root_).vm_dir(), [this](std::string* grow_out) {
+                                    return root_script("wsm-grow-disk.sh", "", grow_out, 180000);
                                 });
                                 // After the first app launch has had the disk to itself, one
                                 // after another, each on a quiet guest (P5 W3, L-20): the 17 GB
@@ -1073,9 +1190,8 @@ void WindowStreamer::post_setup_cleanup() {
     // Confirmed working: we got here because macOS booted, logged in, answers over SSH and its
     // window watcher runs. Inside macOS: the installer's own 17 GB copy ("Previous Content").
     std::string out;
-    const std::string cache = guest_cache();
-    if (!copy_to_guest(root_ + "\\src\\wsm-guest\\agent\\wsm-shrink.sh", cache + "/wsm-shrink.sh") ||
-        guest_exec("taskpolicy -b zsh ~/" + cache + "/wsm-shrink.sh --leftovers-only", &out, 15 * 60 * 1000) != 0)
+    // Background priority for the whole script (it runs as root, sent on stdin: H-27.1).
+    if (root_script("wsm-shrink.sh", "taskpolicy -b -p $$ >/dev/null 2>&1\nset -- --leftovers-only\n", &out, 15 * 60 * 1000) != 0)
         return;  // try again next start
     // On Windows: the downloaded installer / recovery images. Only finished ones: a .part is a
     // download in progress (deleting it killed one), and nothing while a download holds the lock.
@@ -1232,6 +1348,16 @@ void WindowStreamer::apply_window_list(const std::string& list) {
         } else {
             GuestWin& g = it->second;
             bool moved = g.x != s.x || g.y != s.y || g.w != s.w || g.h != s.h;
+            // L-610: once on Tahoe a Terminal window moved 308 points with no drag of the runtime's
+            // own logged. Such a change is logged with the left button macOS was last sent.
+            if (app_layer(g.layer) && !resize_window_ && !place_busy_ && wid != moving_wid_ &&
+                (std::abs(g.x - s.x) > 20 || std::abs(g.y - s.y) > 20 || std::abs(g.w - s.w) > 20 || std::abs(g.h - s.h) > 20)) {
+                const int64_t at = left_sent_ms_.load();
+                stream_log(root_) << "window " << wid << " (" << g.bundle << ") changed in macOS, not by Hermit: " << g.x << "," << g.y
+                                  << " " << g.w << "x" << g.h << " -> " << s.x << "," << s.y << " " << s.w << "x" << s.h
+                                  << "; left button last sent " << (left_down_.load() ? "down" : "up") << " "
+                                  << (at ? now_ms() - at : -1) << " ms ago\n";
+            }
             g.x = s.x; g.y = s.y; g.w = s.w; g.h = s.h; g.layer = g.toolbar_popup ? kPopupLayer : s.layer; g.z = s.z;
             if (moved) { g.last_hash = 0; g.changed_ms = now_ms(); if (wid != moving_wid_) sync_host_window(g); }
             // An app still launching reports no bundle ID with its first window (macOS has not
@@ -1372,7 +1498,7 @@ void WindowStreamer::request_raise(const std::string& bundle, uint32_t pid, uint
             }
             if (!next) return;
             if (next->wid && due && raise_window(*next)) continue;   // raised: no `open -b`
-            quick(gui_open_command(next->bundle), nullptr, 15000);
+            quick_root(gui_open_command(next->bundle), nullptr, 15000);
         }
     });
 }
@@ -1933,6 +2059,11 @@ void WindowStreamer::input_loop() {
             if (!delivered) return not_taken();
             if (!key.empty() && events.find("\"down\":false") != std::string::npos) held_keys.erase(key);
             cadence.delivered(events, now_ms());
+            if (events.find("\"button\":\"left\"") != std::string::npos) {   // L-610 logging (apply_window_list)
+                const auto pressed = events.rfind("\"down\":true"), released = events.rfind("\"down\":false");
+                left_down_.store(pressed != std::string::npos && (released == std::string::npos || pressed > released));
+                left_sent_ms_.store(now_ms());
+            }
             if (events.find("\"down\"") != std::string::npos) {
                 // Capture after delivery, not before QEMU receives the click/key.
                 diag_wait_.store(true); cap_kick_.store(true); cap_cv_.notify_one();
@@ -1949,29 +2080,37 @@ void WindowStreamer::input_loop() {
     if (input_timer) CloseHandle(input_timer);
 }
 
-// A held press ("H<pid> <x> <y>\t<events>", L-608): waits up to 1 s for macOS to show the app in
-// front (the guest `open` took 0.2-0.6 s on Sonoma, 1-10 s on a busy Tahoe guest), or less when
-// the user presses again meanwhile. Returns the events to send, or "" when the point is still
-// covered and no title click raised the window (0.2.0 dropped such a press too).
+// A held press (HeldPress, L-608): waits up to 1 s for macOS to show the app in front (the guest
+// `open` took 0.2-0.6 s on Sonoma, 1-10 s on a busy Tahoe guest), or less when the user presses
+// again meanwhile. Returns the events to send, or "" when the point is still covered and no title
+// click raised the window (0.2.0 dropped such a press too).
 std::string WindowStreamer::held_press(const std::vector<std::string>& batches, size_t at,
                                       const std::function<bool(const std::string&)>& send) {
-    const std::string& item = batches[at];
-    const auto tab = item.find('\t');
-    uint32_t pid = 0, wid = 0; int x = 0, y = 0;
-    if (tab == std::string::npos || sscanf_s(item.c_str() + 1, "%u %d %d %u", &pid, &x, &y, &wid) < 3) return "";
+    const auto held = parse_held_press(batches[at]);
+    if (!held) return "";
+    const uint32_t pid = held->pid, wid = held->wid;
+    const int x = held->x, y = held->y;
+    const int64_t double_click = GetDoubleClickTime();
     const auto newer_press = [&] {
-        // Any later press ends the wait, on this app too (gate 7 L1): the user is not waiting.
-        const auto other = [](const std::string& e) { return e[0] == 'H'; };
+        // A later press ends the wait, on this app too (gate 7 L1), except a double-click's second.
+        const auto other = [&](const std::string& e) {
+            if (e.empty() || e[0] != 'H') return false;
+            const auto later = parse_held_press(e);
+            return !later || ends_hold(*held, *later, double_click);
+        };
         if (std::any_of(batches.begin() + static_cast<std::ptrdiff_t>(at) + 1, batches.end(), other)) return true;
         std::lock_guard<std::mutex> lk(in_mu_);
-        return std::any_of(in_q_.begin(), in_q_.end(), [&](const std::string& e) { return !e.empty() && other(e); });
+        return std::any_of(in_q_.begin(), in_q_.end(), other);
     };
+    // The second press of a double-click waited with the first: it follows it without a wait of its own.
+    const bool second = !ends_hold(last_held_, *held, double_click);
+    last_held_ = *held;
     const int64_t start = now_ms();
-    while (held_click(pid, focus_windows(), now_ms() - start >= 1000 || newer_press() || !running_.load()) == HeldClick::Wait)
+    while (held_click(pid, focus_windows(), second || now_ms() - start >= 1000 || newer_press() || !running_.load()) == HeldClick::Wait)
         Sleep(10);
     // Where another window (of any app, this one's included) still covers the point, the press
     // would operate that window: raise this one by its title first, or drop the press (0.2.0).
-    std::string events = item.substr(tab + 1);
+    std::string events = held->events;
     GuestWin w; bool known = false; int sw = 0, sh = 0;
     {
         std::lock_guard<std::mutex> lk(mu_);
@@ -2065,7 +2204,7 @@ bool WindowStreamer::on_mouse_button(const proto::InputMouseButtonEvent& ev) {
                                ",\"button\":\"" + b + "\"}}";
     const int x = g.x + ev.x, y = g.y + ev.y;
     if (behind) {
-        queue_events("H" + std::to_string(g.pid) + " " + std::to_string(x) + " " + std::to_string(y) + " " + std::to_string(g.wid) + "\t" +
+        queue_events("H" + std::to_string(g.pid) + " " + std::to_string(x) + " " + std::to_string(y) + " " + std::to_string(g.wid) + " " + std::to_string(now_ms()) + "\t" +
                      abs_events(x, y) + "," + button);
         return true;
     }
@@ -2583,7 +2722,7 @@ bool WindowStreamer::on_window_action(const proto::WindowActionEvent& ev) {
                     due = helper_due(raise_noperm_ms_, now_ms());
                 }
                 if (due && raise_window({bundle, pid, wid, true})) return;   // closed by hmt-raise
-                quick(gui_open_command(bundle), nullptr, 15000);
+                quick_root(gui_open_command(bundle), nullptr, 15000);
             }
             if (seen) { Sleep(300); click(x, y); return; }
             // Up to ~1 s for a frame of the window in front that shows the coloured buttons (a
@@ -2701,19 +2840,34 @@ void WindowStreamer::drag_place(const Place& p) {
         out = it->second;
         return true;
     };
+    // g is still the frame from before the drag here: "changed" compares with it (drag_end).
     auto wait_for = [&](auto done) {
-        for (int i = 0; i < 30; ++i) {
+        const GuestWin before = g;
+        const int64_t t0 = now_ms();
+        int64_t still = t0;
+        const auto same = [](const GuestWin& a, const GuestWin& b) { return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h; };
+        for (;;) {
             {
                 std::lock_guard<std::mutex> lk(drag_mu_);
-                if (drag_.aborted) return true;   // the user pressed: no more drags here
+                if (drag_.aborted) return DragEnd::Reached;   // the user pressed: no more drags here
             }
             Sleep(50);
             GuestWin c;
-            if (!current(c)) return false;
+            if (!current(c)) return DragEnd::Reached;
+            if (!same(c, g)) still = now_ms();
             g = c;
-            if (done(c)) { stream_log(root_) << "place " << p.wid << ":   now " << frame(g) << " after " << (i + 1) * 50 << " ms\n"; return true; }
+            const DragEnd end = drag_end(done(c), !same(c, before), now_ms() - still, now_ms() - t0);
+            if (end == DragEnd::Wait) continue;
+            stream_log(root_) << "place " << p.wid << ":   now " << frame(g) << (end == DragEnd::Reached ? " after " : end == DragEnd::Stopped ? " (stopped short) after " : " (missed) after ")
+                              << now_ms() - t0 << " ms\n";
+            return end;
         }
-        stream_log(root_) << "place " << p.wid << ":   now " << frame(g) << " (not reached in 1.5 s)\n";
+    };
+    // L-325: a newer place for this window (fullscreen ended while it was being filled) stops this one.
+    auto superseded = [&] {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!place_req_.count(p.wid)) return false;
+        stream_log(root_) << "place " << p.wid << ": superseded\n";
         return true;
     };
     const std::string down = "E{\"type\":\"btn\",\"data\":{\"down\":true,\"button\":\"left\"}}";
@@ -2731,8 +2885,8 @@ void WindowStreamer::drag_place(const Place& p) {
         }
         // The pointer rests on the edge before the press: a press sent right after a jump
         // landed where the previous drag had ended (the left edge was dragged twice, down to
-        // the app's minimum size), and macOS picks the resize cursor on hover.
-        queue_abs(sx + (sx > ex ? 1 : sx < ex ? -1 : 0), sy + (sy > ey ? 1 : sy < ey ? -1 : 0));
+        // the app's minimum size), and macOS picks the resize cursor on hover (edge_hover).
+        queue_abs(edge_hover(sx, ex, sw), edge_hover(sy, ey, sh));
         Sleep(80);
         queue_abs(sx, sy);
         Sleep(60);
@@ -2825,33 +2979,43 @@ void WindowStreamer::drag_place(const Place& p) {
             wait_for([&](const GuestWin& c) { return c.x + c.w <= sw && c.y + c.h <= sh; });
         }
     }
+    // One edge (its press coordinate: edge(g)) to target, along x or y at the fixed point across,
+    // and at most one more drag when it was left short (edge_retry).
+    auto move_edge = [&](int (*edge)(const GuestWin&), bool along_x, int across, int target) {
+        int to = target;
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            const int from = edge(g);
+            if (along_x) edge_drag(from, across, to, across);
+            else edge_drag(across, from, across, to);
+            const DragEnd end = wait_for([&](const GuestWin& c) { return std::abs(edge(c) - target) <= 2; });
+            const auto again = attempt == 0 ? edge_retry(end, edge(g), target, along_x ? sw : sh) : std::nullopt;
+            if (!again) return;
+            to = *again;
+        }
+    };
+    constexpr auto left = [](const GuestWin& c) { return c.x; };
+    constexpr auto top = [](const GuestWin& c) { return c.y; };
+    constexpr auto right = [](const GuestWin& c) { return c.x + c.w - 1; };
+    constexpr auto bottom = [](const GuestWin& c) { return c.y + c.h - 1; };
     // Edges that grow the window first, then those that shrink it: the app's minimum size is
     // never hit on the way, and the target lies on the screen.
     for (int pass = 0; pass < 2 && p.grab_x < 0; ++pass) {
         const bool grow = pass == 0;
         if (g.x != p.x && (p.x < g.x) == grow) {
-            if (auto y = free_on_edge(g.x, -1, g.y, g.y + g.h)) {
-                edge_drag(g.x, *y, p.x, *y);
-                wait_for([&](const GuestWin& c) { return std::abs(c.x - p.x) <= 2; });
-            }
+            if (superseded()) return;
+            if (auto y = free_on_edge(g.x, -1, g.y, g.y + g.h)) move_edge(left, true, *y, p.x);
         }
         if (g.y != p.y && (p.y < g.y) == grow) {
-            if (auto x = free_on_edge(-1, g.y, g.x, g.x + g.w)) {
-                edge_drag(*x, g.y, *x, p.y);
-                wait_for([&](const GuestWin& c) { return std::abs(c.y - p.y) <= 2; });
-            }
+            if (superseded()) return;
+            if (auto x = free_on_edge(-1, g.y, g.x, g.x + g.w)) move_edge(top, false, *x, p.y);
         }
         if (std::abs(g.x + g.w - tr) > 2 && (tr > g.x + g.w) == grow) {
-            if (auto y = free_on_edge(g.x + g.w - 1, -1, g.y, g.y + g.h)) {
-                edge_drag(g.x + g.w - 1, *y, tr - 1, *y);
-                wait_for([&](const GuestWin& c) { return std::abs(c.x + c.w - tr) <= 2; });
-            }
+            if (superseded()) return;
+            if (auto y = free_on_edge(g.x + g.w - 1, -1, g.y, g.y + g.h)) move_edge(right, true, *y, tr - 1);
         }
         if (std::abs(g.y + g.h - tb) > 2 && (tb > g.y + g.h) == grow) {
-            if (auto x = free_on_edge(-1, g.y + g.h - 1, g.x, g.x + g.w)) {
-                edge_drag(*x, g.y + g.h - 1, *x, tb - 1);
-                wait_for([&](const GuestWin& c) { return std::abs(c.y + c.h - tb) <= 2; });
-            }
+            if (superseded()) return;
+            if (auto x = free_on_edge(-1, g.y + g.h - 1, g.x, g.x + g.w)) move_edge(bottom, false, *x, tb - 1);
         }
     }
     last_press_ms_ = now_ms();   // fast frames while the app redraws

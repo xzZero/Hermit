@@ -86,12 +86,12 @@ function Select-ReleaseQemu([string]$Packaging, [string]$Strip, [string]$WorkDir
 }
 
 # The files the GPL source bundle takes from packaging\patches: the patches qemu-manifest.json
-# `patches` names (the shipped QEMU build), reims-ctl's own patch (scripts/build-qemu-reims.sh
-# applies it to the reims-ctl that is shipped, not to QEMU) and QEMU-SOURCES.txt. A patch kept
+# `patches` names (the shipped QEMU build), reims-ctl's own patches (scripts/build-qemu-reims.sh
+# applies them to the reims-ctl that is shipped, not to QEMU) and QEMU-SOURCES.txt. A patch kept
 # in the folder but not built, such as a deferred one, stays out. A named file that is missing throws.
 function Get-BundlePatchFiles([string]$PatchDir, [string]$ManifestPath) {
     $names = @((Get-Content -LiteralPath $ManifestPath -Raw | ConvertFrom-Json).patches) +
-             @('reims-ctl-windows-arm64-tcg.patch', 'QEMU-SOURCES.txt')
+             @('reims-ctl-windows-arm64-tcg.patch', 'reims-ctl-version-commit.patch', 'QEMU-SOURCES.txt')
     foreach ($n in $names) {
         $p = Join-Path $PatchDir $n
         if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { throw "Source bundle file missing: $p" }

@@ -1,6 +1,8 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <functional>
 #include <optional>
 #include <string>
@@ -133,5 +135,55 @@ struct SyntheticDrag {
 // the difference in the app's offset.
 inline std::pair<int, int> follow_host_move(int hx, int hy, int w, int h, int screen_w, int screen_h, int top) {
     return {std::clamp(hx, 0, std::max(0, screen_w - w)), std::clamp(hy, top, std::max(top, screen_h - h))};
+}
+// L-325: where the pointer rests before an edge drag (drag_place) presses at s on its way to e:
+// 1 point beside s, away from e, so macOS sees a move onto the edge and shows the resize cursor.
+// At the screen's edge from the inside: clamped, it was s itself, and a press on a left edge at
+// x 0 without that move missed the edge (Tahoe T2).
+inline int edge_hover(int s, int e, int size) {
+    const int d = s > e ? 1 : s < e ? -1 : 0;
+    return s + d >= 0 && s + d < size ? s + d : s - d;
+}
+// L-325: how a runtime edge drag ended. Stopped: the frame changed, then stayed still 400 ms (the
+// app stopped it short: whole text rows, a minimum size, Tahoe's 3-point screen margin); waiting
+// the full 1.5 s for each of those made a fullscreen restore take over 8 s. Missed: no change.
+enum class DragEnd { Wait, Reached, Stopped, Missed };
+inline DragEnd drag_end(bool reached, bool changed, int64_t still_ms, int64_t waited_ms) {
+    if (reached) return DragEnd::Reached;
+    if (changed && still_ms >= 400) return DragEnd::Stopped;
+    if (waited_ms >= 1500) return changed ? DragEnd::Stopped : DragEnd::Missed;
+    return DragEnd::Wait;
+}
+// L-325: the end point of one more drag for an edge (press coordinates) left at now, short of
+// target, or nullopt. Up to 40 points short: 3 points past the target (Terminal sizes in whole
+// text rows and stayed one row taller after a 15-point drag; the overshoot is rounded off to the
+// row, and a minimum size or the screen's edge stops it anyway). Further short: only a missed
+// drag is repeated (a press on a left edge at x 0); one that stopped there met a minimum size.
+inline std::optional<int> edge_retry(DragEnd end, int now, int target, int size) {
+    if (end != DragEnd::Stopped && end != DragEnd::Missed) return std::nullopt;
+    const int d = target - now;
+    if (std::abs(d) > 40) return end == DragEnd::Missed ? std::optional<int>(target) : std::nullopt;
+    if (std::abs(d) < 8) return std::nullopt;   // Tahoe's 3-point side and 7-point top margins, not a row
+    const int e = target + (d > 0 ? 3 : -3);
+    return e >= 0 && e < size ? std::optional<int>(e) : std::nullopt;
+}
+// A held press as on_mouse_button queues it (L-608): "H<pid> <x> <y> <wid> <press ms>\t<events>".
+struct HeldPress { uint32_t pid = 0, wid = 0; int x = 0, y = 0; int64_t ms = 0; std::string events; };
+inline std::optional<HeldPress> parse_held_press(const std::string& item) {
+    const auto tab = item.find('\t');
+    HeldPress h;
+    long long ms = 0;
+    if (item.empty() || item[0] != 'H' || tab == std::string::npos ||
+        sscanf_s(item.substr(1, tab - 1).c_str(), "%u %d %d %u %lld", &h.pid, &h.x, &h.y, &h.wid, &ms) != 5)
+        return std::nullopt;
+    h.ms = ms;
+    h.events = item.substr(tab + 1);
+    return h;
+}
+// Gate 7 L1: a later press ends a held press's wait (the user is not waiting), but not the second
+// press of a double-click (same window, within the double-click time): it waits with the first
+// and follows it at once; ended, the two reached macOS as two single clicks.
+inline bool ends_hold(const HeldPress& held, const HeldPress& later, int64_t double_click_ms) {
+    return later.wid != held.wid || later.ms - held.ms > double_click_ms;
 }
 }

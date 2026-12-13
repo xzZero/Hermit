@@ -27,6 +27,9 @@ qemu-display-latency.patch (WSM, after the one above: a frame the guest shows is
   to its fast interval at once. A key's echo: ~200 ms -> ~30 ms)
 qemu-usb-kbd-1ms.patch (WSM: usb-kbd's high-speed endpoint is polled every 1 ms, as the
   tablet's, instead of 8 ms)
+qemu-hid-fkeys.patch (Hermit L-601: usb-kbd's scancode-to-HID table puts F13-F24 and Menu
+  on their own USB keys; it put F13-F15 on F17-F19 and dropped F16-F24 and Menu. Only those
+  13 table entries change.)
 
 The patches retain QEMU's GPL licensing. The baseline sources and patches are
 required to reproduce this QEMU binary; they do not change the macOS disk.
@@ -48,8 +51,14 @@ qemu-system-x86_64.exe it makes is the one packaging/qemu-manifest.json pins (st
 and packaging/build-release.ps1 accepts. Since 0.3.0 that pin is a runner pin
 ("provenance": "runner"): two bit-identical qemu-build.yml runs on GitHub's windows-2022 runner
 (49053726731, 49054384725) with every patch above; after a comment-only change to
-qemu-usbdk-backend.patch, two more runs (49061783750, 49061786783) built it bit-identical,
-stripped 138e2ecf6dde1e1775375200c5f41276b47657ed907feaa3f8a29fe035f2a1fd.
+qemu-usbdk-backend.patch, two more runs (49061783750, 49061786783) built it bit-identical
+(stripped 138e2ecf6dde1e1775375200c5f41276b47657ed907feaa3f8a29fe035f2a1fd). Since 0.3.1, with
+qemu-hid-fkeys.patch, two runs (49078268412, 49078278558) built it bit-identical, stripped
+c445ac571cfd4e067a8dbd50bae7cb5adc9b8664e8cc5520fa19a995d196b28e.
 
 reims-ctl (cargo install from reims-vgpu 3731afd): reims-ctl-windows-arm64-tcg.patch
-(Windows on arm64 runs the x86-64 guest on TCG; REIMS_ACCEL=tcg asks for TCG anywhere).
+(Windows on arm64 runs the x86-64 guest on TCG; REIMS_ACCEL=tcg asks for TCG anywhere), then
+reims-ctl-version-commit.patch (Hermit L-810: `reims-ctl --version` also names the reims-vgpu
+commit it was built from, which the build passes as REIMS_CTL_COMMIT; Hermit checks it).
+reims-ctl and reims-util (cargo install from reims-util 7867384c, unpatched) are built by the
+same scripts/build-qemu-reims.sh on the runner since 0.3.2 (L-810).

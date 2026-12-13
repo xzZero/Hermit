@@ -17,10 +17,11 @@
 #     2026-12-10): a runner pin takes -QemuArtifact, the runner artifact backed up in
 #     H:\Hermit-artifacts\<run id>\ (the run one of source_runs; its SHA256SUMS is checked); a local
 #     pin takes -QemuDir, the staged local build. The other parameter is refused.
-#   - reims-ctl, reims-util and prebuilt: the owner-approved read-only copy of the installed WSM
-#     0.2.6 (-ReimsSource), each file pinned by SHA-256 (L-811), until L-810 lands. Never run
-#     WSM-Setup here: a silent install rewrites the owner's WSM. release.yml takes the same files,
-#     same pins, from the repository's inputs-wsm-0.2.6 release.
+#   - reims-ctl and reims-util: not a rebuild either; -ReimsTools, the reims-tools artifact of a
+#     qemu-build.yml run (L-810), backed up like the QEMU artifact. The GPU option ROM and kexts:
+#     the owner-approved read-only copy of the installed WSM 0.2.6 (-ReimsSource), the same bytes
+#     as reims-vgpu's prebuilt files that release.yml takes. Every file pinned by SHA-256, the same
+#     pins as release.yml's. Never run WSM-Setup here: a silent install rewrites the owner's WSM.
 #   - Inno Setup: the per-user copy in -InnoDir (installed from the pinned installer), its ISCC.exe,
 #     ISCmplr.dll and ISPP.dll pinned by SHA-256, not a fresh silent install.
 #   - The draft is not created, only printed.
@@ -28,7 +29,7 @@
 # -DryRun runs every check (export, version, WebView2, configure, build, ctest, QEMU, reims, Inno
 # Setup) and stops before packaging. Builds run at below-normal priority.
 # Run it from cmd or Windows PowerShell 5.1, not pwsh (release.yml's PSModulePath note):
-#   powershell -NoProfile -ExecutionPolicy Bypass -File packaging\release-local.ps1 -Version 0.1.0-alpha.2 -OutDir H:\Hermit-release\0.1.0-alpha.2-build -QemuArtifact H:\Hermit-artifacts\48134125829\qemu-reims-b9d03e5ea13c40da89cf3070835a544d74c55877 -InnoInstaller <downloaded innosetup-6.7.1.exe> -GplCache <GPL source cache folder> > H:\Hermit-release\0.1.0-alpha.2-build.log 2>&1
+#   powershell -NoProfile -ExecutionPolicy Bypass -File packaging\release-local.ps1 -Version 0.1.0-alpha.2 -OutDir H:\Hermit-release\0.1.0-alpha.2-build -QemuArtifact H:\Hermit-artifacts\48134125829\qemu-reims-b9d03e5ea13c40da89cf3070835a544d74c55877 -ReimsTools H:\Hermit-artifacts\48134125829\reims-tools-b9d03e5ea13c40da89cf3070835a544d74c55877 -InnoInstaller <downloaded innosetup-6.7.1.exe> -GplCache <GPL source cache folder> > H:\Hermit-release\0.1.0-alpha.2-build.log 2>&1
 # With a local pin, -QemuDir <staged local QEMU folder> instead of -QemuArtifact.
 param(
     [Parameter(Mandatory = $true)][string]$Version,
@@ -36,6 +37,7 @@ param(
     [string]$Commit = 'HEAD',
     [string]$QemuArtifact,
     [string]$QemuDir,
+    [string]$ReimsTools,
     [string]$ReimsSource = 'H:\software\WSM',
     [string]$InnoDir = 'H:\Tools\InnoSetup6.7.1',
     [string]$InnoInstaller,
@@ -55,12 +57,10 @@ if (-not $InnoInstaller) { throw '-InnoInstaller is required: the downloaded Inn
 if (-not (Test-Path -LiteralPath $InnoInstaller -PathType Leaf)) { throw "-InnoInstaller $InnoInstaller does not exist" }
 if (-not $GplCache) { throw '-GplCache is required: a folder outside every checkout that keeps the downloaded GPL source archives between releases' }
 
-# Pinned inputs. release-drift-tests.ps1 checks the first three against release.yml's env.
+# Pinned inputs. release-drift-tests.ps1 checks the first two against release.yml's env.
 # INNO_SETUP_URL: where -InnoInstaller came from.
 $InnoSetupUrl = 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_1/innosetup-6.7.1.exe'
 $InnoSetupSha256 = '4d11e8050b6185e0d49bd9e8cc661a7a59f44959a621d31d11033124c4e8a7b0'
-# WSM_SETUP_SHA256: the WSM installer whose installed files -ReimsSource holds (L-811).
-$WsmSetupSha256 = '73bf6480ac82cfd4bf2d0f4846e66cf7f0cef5e4c4b8addfc5293d68ee719562'
 # What $InnoSetupSha256's installer puts in -InnoDir (/CURRENTUSER /PORTABLE=1), measured 2026-12-10.
 $InnoFiles = [ordered]@{
     'ISCC.exe'    = 'eb6f4410c8db367a5f74127e8025ad2ccacc0afabbe783959d237df3050f97fb'
@@ -135,26 +135,29 @@ Exec 'ctest' { ctest --test-dir $build -C Release --output-on-failure }
 # (a source_runs run, checked against its SHA256SUMS) or a local pin's staged folder (-QemuDir,
 # its file list gated too); then the ship gate on a stripped copy of qemu-system-x86_64.exe.
 # build-release.ps1 gates the staged set again (-QemuDir before strip, -QemuExe after).
-Step 'Build patched QEMU'
+Step 'Build patched QEMU, reims-ctl and reims-util'
 . (Join-Path $src 'packaging\stage-utils.ps1')
 $qemu = Select-ReleaseQemu (Join-Path $src 'packaging') $Strip (Join-Path $OutDir 'qemu-gate-check') $QemuArtifact $QemuDir
 Write-Host "    QEMU $qemu`: source and ship gate pass"
 
-# Deviation (L-811): the approved read-only copy of the installed WSM 0.2.6, every file pinned,
-# instead of release.yml's inputs-wsm-0.2.6 zip; the same pins.
-Step 'Fetch WSM 0.2.6 reims-ctl, reims-util and GPU files'
-# The approved WSM 0.2.6 files (H:\Hermit-release\reims-files.sha256, alpha.1, L-811).
+# Deviation: reims-ctl and reims-util from -ReimsTools (a qemu-build.yml reims-tools artifact)
+# instead of the build step's output; the ROM and kexts from the approved read-only copy of the
+# installed WSM 0.2.6 (L-811) instead of reims-vgpu's prebuilt folders. The same pins.
+Step 'Take reims-ctl, reims-util and GPU files'
+if (-not $ReimsTools) { throw 'give the reims-tools artifact of a qemu-build.yml run as -ReimsTools' }
+$kexts = 'runtime\reims-ctl\prebuilt\kexts-4e1da2170113256f'
 $ReimsFiles = [ordered]@{
-    'cache\cargo\bin\reims-ctl.exe'  = '79a79f524fa8518e195ebea930b3709f3185969501c05bf602894b9533e925f2'
-    'cache\cargo\bin\reims-util.exe' = '3069ea17058fbfa80910221ff46cdd385ab5f79170e39e46c6f6e7bbb010175a'
+    'cache\cargo\bin\reims-ctl.exe'  = '528b49e98b9ab19585d6bebfc5d463d0cace644dbd60eb6e7766e54f8c0f3d57'
+    'cache\cargo\bin\reims-util.exe' = '6428f485e362fc7522b7f33def9e5aebf46263bc8713fea331a0a98a1acbb677'
     'runtime\reims-ctl\prebuilt\ReimsGraphics-4da5fbb5f7090a4f.rom' = '749434f87f562895548f60681cd4cd8bf6cc0d0e967ac2fea297674426709161'
-    'runtime\reims-ctl\prebuilt\kexts-4e1da2170113256f\Graft.kext\Contents\Info.plist' = 'fa8533d5ec06430f3ede502e6f9e739e9c8c3f6b6909c46d854effe6028cbc7f'
-    'runtime\reims-ctl\prebuilt\kexts-4e1da2170113256f\Graft.kext\Contents\MacOS\Graft' = '04a1d44c0c80c20a71f3a662c46b56a1732b8134f095fb2ac57ec790f72baf72'
-    'runtime\reims-ctl\prebuilt\kexts-4e1da2170113256f\ReimsGraphics.kext\Contents\Info.plist' = 'ae0dafd3b6c36c24d1c92467d8203d76360eb6e4f6ad5c496167a21033b2c209'
-    'runtime\reims-ctl\prebuilt\kexts-4e1da2170113256f\ReimsGraphics.kext\Contents\MacOS\ReimsGraphics' = 'd0277f202173dcecc35bce8aa2ec84cd9d53759a0fd34c26e913bcd65a191d50'
-    'runtime\reims-ctl\prebuilt\kexts-4e1da2170113256f\RgfxGate.kext\Contents\Info.plist' = '7b78d915fab4d36e6cdb3f40aa2a6c1e7224f30158ee879af23451d2e6969992'
-    'runtime\reims-ctl\prebuilt\kexts-4e1da2170113256f\RgfxGate.kext\Contents\MacOS\RgfxGate' = '90d8327eb2243b820dd90ce29e4be79a80516f3e6341137b76e9b575ea3d10eb'
+    "$kexts\Graft.kext\Contents\Info.plist" = 'fa8533d5ec06430f3ede502e6f9e739e9c8c3f6b6909c46d854effe6028cbc7f'
+    "$kexts\Graft.kext\Contents\MacOS\Graft" = '04a1d44c0c80c20a71f3a662c46b56a1732b8134f095fb2ac57ec790f72baf72'
+    "$kexts\ReimsGraphics.kext\Contents\Info.plist" = 'ae0dafd3b6c36c24d1c92467d8203d76360eb6e4f6ad5c496167a21033b2c209'
+    "$kexts\ReimsGraphics.kext\Contents\MacOS\ReimsGraphics" = 'd0277f202173dcecc35bce8aa2ec84cd9d53759a0fd34c26e913bcd65a191d50'
+    "$kexts\RgfxGate.kext\Contents\Info.plist" = '7b78d915fab4d36e6cdb3f40aa2a6c1e7224f30158ee879af23451d2e6969992'
+    "$kexts\RgfxGate.kext\Contents\MacOS\RgfxGate" = '90d8327eb2243b820dd90ce29e4be79a80516f3e6341137b76e9b575ea3d10eb'
 }
+$ReimsTools = (Resolve-Path -LiteralPath $ReimsTools).Path.TrimEnd('\')
 $ReimsSource = (Resolve-Path -LiteralPath $ReimsSource).Path.TrimEnd('\')
 $prebuilt = Join-Path $ReimsSource 'runtime\reims-ctl\prebuilt'
 foreach ($f in Get-ChildItem -LiteralPath $prebuilt -Recurse -File -Force) {
@@ -162,10 +165,11 @@ foreach ($f in Get-ChildItem -LiteralPath $prebuilt -Recurse -File -Force) {
     if (-not $ReimsFiles.Contains($rel)) { throw "unpinned file in ${prebuilt}: $rel" }
 }
 foreach ($rel in $ReimsFiles.Keys) {
-    Assert-Sha256 (Join-Path $ReimsSource $rel) $ReimsFiles[$rel]
+    $from = if ($rel.StartsWith('cache\')) { Join-Path $ReimsTools (Split-Path -Leaf $rel) } else { Join-Path $ReimsSource $rel }
+    Assert-Sha256 $from $ReimsFiles[$rel]
     $to = Join-Path $src $rel
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to) | Out-Null
-    Copy-Item -LiteralPath (Join-Path $ReimsSource $rel) -Destination $to
+    Copy-Item -LiteralPath $from -Destination $to
     Assert-Sha256 $to $ReimsFiles[$rel]
 }
 

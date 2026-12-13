@@ -46,9 +46,11 @@ inline const char* desktop_probe_command() {
            "printf 'LOGIN '; ps -p \"$L\" -o etime=; "
            "else echo BOOTING; fi";
 }
+// Root commands (launchctl asuser and the recovery need root): WindowStreamer::quick_root/root_exec
+// run them over Hermit's privileged login (0.3.2), never through the macOS user's sudo.
 inline std::string gui_open_command(const std::string& app, const std::string& flags = "") {
     const char* option = app.find('/') != std::string::npos ? "" : app.find('.') != std::string::npos ? "-b " : "-a ";
-    return "sudo -n /bin/launchctl asuser $(id -u) /usr/bin/sudo -n -u \"$(id -un)\" /usr/bin/open " + flags +
+    return "/bin/launchctl asuser $(id -u wsm) /usr/bin/sudo -n -u wsm /usr/bin/open " + flags +
            std::string(option) + guest_shell_quote(app);
 }
 // Stacked windows: hmt-raise (hermit-guest-setup.sh builds it) brings window wid of pid to the
@@ -70,9 +72,9 @@ inline std::string recover_runtime_account_command(uint32_t pid) {
     // Same bounded recovery used by provisioning, also needed on later boots.
     // Validate the live executable, and record one attempt per process per boot.
     return identity + " || exit 1; M=/private/var/run/wsm-uau-" + p + ".recovered; "
-           "[ ! -e \"$M\" ] || exit 0; sudo -n touch \"$M\" || exit 1; "
-           "sudo -n pkill -TERM -x IndexSettings 2>/dev/null; "
-           "sudo -n pkill -TERM -x languageassetd 2>/dev/null; "
-           "sudo -n kill -TERM " + p + "; sleep 2; " + identity + " && sudo -n kill -KILL " + p + "; true";
+           "[ ! -e \"$M\" ] || exit 0; touch \"$M\" || exit 1; "
+           "pkill -TERM -x IndexSettings 2>/dev/null; "
+           "pkill -TERM -x languageassetd 2>/dev/null; "
+           "kill -TERM " + p + "; sleep 2; " + identity + " && kill -KILL " + p + "; true";
 }
 }

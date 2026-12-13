@@ -1,6 +1,8 @@
 #!/bin/zsh
 # Runtime profile: gives the machine to the user's apps, not to macOS.
-# Runs inside the runtime (as the runtime user, passwordless sudo). Idempotent and versioned:
+# Runs inside the runtime as root (hermitd's privileged login, sent on stdin; HERMIT_USER and
+# HERMIT_HOME name the runtime user, whose own files and preferences are changed as that user,
+# never by root: review H-27.1). Idempotent and versioned:
 # services are disabled persistently (launchd override database on the Data volume) and stopped
 # now. Nothing on the sealed system volume is touched.
 #
@@ -9,7 +11,11 @@
 # keychain/security, WindowServer/Dock/Finder (the session), wallpaper (WSM's flat backdrop).
 VERSION=10
 STAMP=/Library/WSM/trim-version
-U=$(id -u)
+U=$(id -u "${HERMIT_USER:-wsm}")
+# A preference domain that is not a file path (/Library/...) is the runtime user's own: write it
+# as that user, not into root's preferences. The "sudo -n defaults" calls run /usr/bin/defaults as root.
+as_user() { if [ "$(id -u)" = 0 ]; then sudo -n -u "${HERMIT_USER:-wsm}" -H "$@"; else "$@"; fi; }
+defaults() { case ${2-} in /*) /usr/bin/defaults "$@" ;; *) as_user /usr/bin/defaults "$@" ;; esac; }
 # Keep the Dock out of captured application pixels, including runtimes already trimmed.
 if [[ "$(defaults read com.apple.dock autohide 2>/dev/null)" != 1 ||
       "$(defaults read com.apple.dock autohide-delay 2>/dev/null)" != 86400 ]]; then
@@ -190,7 +196,7 @@ defaults write NSGlobalDomain NSUserKeyEquivalents -dict-add "Enter Full Screen"
 # desktop by themselves. Apps open when the user opens them.
 defaults write com.apple.loginwindow TALLogoutSavesState -bool false
 defaults write com.apple.loginwindow LoginwindowLaunchesRelaunchApps -bool false
-find ~/Library/Preferences/ByHost -name "com.apple.loginwindow.*.plist" -delete 2>/dev/null
+as_user find "${HERMIT_HOME:-$HOME}/Library/Preferences/ByHost" -name "com.apple.loginwindow.*.plist" -delete 2>/dev/null
 pkill -x Tips 2>/dev/null
 killall Dock Finder NotificationCenter WindowManager tipsd chronod Spotlight corespotlightd spotlightknowledged duetexpertd siriinferenced SoftwareUpdateNotificationManager photoanalysisd mediaanalysisd knowledge-agent suggestd triald SafariBookmarksSyncAgent 2>/dev/null
 

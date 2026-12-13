@@ -26,7 +26,7 @@ int main() {
     CHECK(wsm::product::kApiPort == 17621);
     // The full release version (WSM_VERSION_LABEL, e.g. 0.1.0-beta.1), not only project(VERSION).
     CHECK(std::string(wsm::kWsmVersion) == WSM_TEST_VERSION_LABEL);
-    CHECK(std::string(wsm::kWsmVersion).rfind("0.3.0", 0) == 0);   // project(VERSION), the label's default
+    CHECK(std::string(wsm::kWsmVersion).rfind("0.3.1", 0) == 0);   // project(VERSION), the label's default
     CHECK(!wsm::product::kUpdaterEnabled);
     CHECK(std::wstring(wsm::product::kUserCliExe) == L"hmt.exe");   // Hermit 0.3.0; never "hermit" (Cash App's CLI)
     CHECK(std::string(wsm::product::kPathToolName) == "hmtpath");
