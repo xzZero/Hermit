@@ -52,7 +52,8 @@ using ImageInfo = std::function<bool(const std::filesystem::path& image, std::st
 // a newer Hermit."), refuses a qcow2 member with a backing file or an external data file (header and
 // info), and writes a fresh vm.toml from Hermit's template: only cpus and memory are taken from the
 // export's, range-checked (security review H1); the MAC is new and ssh_port is the caller's free
-// port (L-320). On failure only what it extracted is removed.
+// port (L-320). On failure only what it extracted is removed. A dir too deep for tar and QEMU
+// (its files past MAX_PATH, L-113) is refused; the archive itself may be anywhere.
 bool import_instance(const std::filesystem::path& file, std::string_view name, const std::filesystem::path& dir,
                      const ImageInfo& info, int ssh_port, std::string& err);
 // P4 V2 (decision D-5): a full copy of the stopped instance src as dst (dst.vm_dir() must not

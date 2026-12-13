@@ -1,5 +1,6 @@
 #include "wsm/share_policy.hpp"
 #include "wsm/storage_move.hpp"
+#include "wsm/paths.hpp"
 #include "wsm/product.hpp"
 #include "wsm/runtime_storage.hpp"
 
@@ -161,7 +162,7 @@ std::vector<Share> effective_shares(const std::vector<ShareEntry>& given) {
     std::vector<Share> out;
     for (const auto& e : entries) {
         std::error_code ec;
-        if (e.access == DriveAccess::Off || !valid_share_path(e.path) || !fs::is_directory(e.path, ec)) continue;
+        if (e.access == DriveAccess::Off || !valid_share_path(e.path) || !fs::is_directory(wsm::core::long_path(e.path), ec)) continue;
         out.push_back({e.name, share_root_of(e.path), e.access});
     }
     return out;
@@ -230,7 +231,8 @@ bool same_or_under(const std::wstring& path, const std::wstring& base) {
 }
 
 // Any reparse point (junction, symlink, mount point) at or below dir; true when unsure.
-bool tree_has_reparse_point(const std::filesystem::path& dir) {
+bool tree_has_reparse_point(const std::filesystem::path& given) {
+    const std::filesystem::path dir = wsm::core::long_path(given);   // L-113
     const DWORD self = GetFileAttributesW(dir.c_str());
     if (self == INVALID_FILE_ATTRIBUTES) return true;
     if (self & FILE_ATTRIBUTE_REPARSE_POINT) return true;
@@ -256,7 +258,7 @@ std::filesystem::path known_folder(REFKNOWNFOLDERID id) {
 
 std::optional<std::wstring> share_final_path(const std::filesystem::path& path) {
     std::vector<std::wstring> missing;   // components below the deepest existing ancestor
-    std::filesystem::path cur = path;
+    std::filesystem::path cur = wsm::core::long_path(path);   // L-113: past MAX_PATH too
     for (;;) {
         HANDLE h = CreateFileW(cur.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);

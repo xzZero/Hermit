@@ -2,6 +2,13 @@
 
 ## 0.3.1 (unreleased)
 
+### Fixes
+
+- Paths over MAX_PATH (260) work where the LongPathsEnabled policy is off (L-113): the WebDAV
+  share, share checks, storage move and the export file use `\\?\` paths (`wsm::core::long_path`);
+  `windows_to_guest` and `hmtpath` map `\\?\C:\...`. An export stages in a folder above a deep
+  target; import into a folder too deep for tar and QEMU is refused.
+
 ### Build
 
 - `qemu-usbdk-backend.patch` has neutral wording in its one code comment. The QEMU built with it

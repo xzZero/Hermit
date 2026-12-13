@@ -181,11 +181,15 @@ static int run(const fs::path& root) {
         CHECK(fs::exists(ext(long_tar)) && !fs::exists(ext(deep / "long.tar.part")));
         std::vector<std::string> long_listed;
         CHECK(list_archive(long_tar, long_listed, err) && long_listed.size() == 6);
-        const fs::path long_dir = deep / "vms" / "copy-long";
-        CHECK(import_instance(long_tar, "copy-long", long_dir, fake_info, 53301, err));
-        CHECK(slurp(ext(long_dir / "OVMF_CODE.fd")) == "code" &&
-              slurp(ext(long_dir / "vm.toml")).find("name = \"copy-long\"") != std::string::npos);
-        CHECK(std::distance(fs::directory_iterator(ext(deep)), fs::directory_iterator()) == 2);   // long.tar and vms: no stage left
+        // The stage went to a folder above, with a path tar and qemu-img can use, and is gone.
+        for (auto it = fs::recursive_directory_iterator(ext(root)); it != fs::recursive_directory_iterator(); ++it)
+            CHECK(it->path().filename().wstring().rfind(L".hermit-export-", 0) == std::wstring::npos);
+        // Imported from the long path; into a folder that deep it is refused (QEMU runs from it).
+        const fs::path short_dir = root / "vms" / "copy-long";
+        CHECK(import_instance(long_tar, "copy-long", short_dir, fake_info, 53301, err));
+        CHECK(slurp(short_dir / "OVMF_CODE.fd") == "code" && slurp(short_dir / "vm.toml").find("name = \"copy-long\"") != std::string::npos);
+        CHECK(!import_instance(long_tar, "copy-deep", deep / "vms" / "copy-deep", fake_info, 53302, err) &&
+              err.find("shorter path") != std::string::npos && !fs::exists(ext(deep / "vms")));
         fs::remove_all(ext(root / ("an-export-folder-0" + std::string(40, 'z'))));
     }
 

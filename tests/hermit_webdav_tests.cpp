@@ -1,4 +1,5 @@
 // WebDAV share policy (TD-06) and atomic PUT (TD-22).
+#include "wsm/runtime_storage.hpp"
 #include "wsm/share_policy.hpp"
 #include "wsm/webdav_server.hpp"
 
@@ -184,6 +185,30 @@ int main() {
               slurp(ext(deep / "sub" / "moved.txt")) == "longer" && !fs::exists(ext(deep / "new.txt")));
         CHECK(status(req("DELETE", "/t/T" + rel + "/sub/")) == 204 && !fs::exists(ext(deep / "sub")));
         CHECK(status(req("GET", "/t/R" + rel + "/old.txt")) == 404);   // still only inside its own share
+        // Security review round 9: \\?\ skips Win32's normalization, so every check must still
+        // see the canonical path. A protected folder and a junction off the share, both deep:
+        CHECK(fs::create_directories(ext(deep / "Protected" / "config")));
+        { std::ofstream(ext(deep / "Protected" / "config" / "api-token")) << "secret"; }
+        server.set_protected_paths({deep / "Protected"});
+        CHECK(status(req("GET", "/t/T" + rel + "/Protected/config/api-token")) == 403);
+        CHECK(status(req("GET", "/t/T" + rel + "/PROTECTED/Config/API-TOKEN")) == 403);           // case
+        CHECK(status(req("GET", "/t/T" + rel + "/Protected./config/api-token")) == 403);          // Win32 trailing dot
+        CHECK(status(req("GET", "/t/T" + rel + "/Protected%20/config/api-token")) == 403);        // Win32 trailing space
+        CHECK(status(req("GET", "/t/T" + rel + "/x/%2e%2e/Protected/config/api-token")) == 404);  // ".." never maps
+        CHECK(status(req("GET", "/t/T" + rel + "/./Protected/config/api-token")) == 404);         // nor "."
+        CHECK(status(req("GET", "/t/T" + rel + "/Protected/config/api-token:$DATA")) == 404);     // no ':' (streams)
+        CHECK(status(put("/t/T" + rel + "/Protected/config/new.txt", "x")) == 403 &&
+              !fs::exists(ext(deep / "Protected" / "config" / "new.txt")));
+        CHECK(status(req("DELETE", "/t/T" + rel + "/Protected/")) == 403 && fs::exists(ext(deep / "Protected")));
+        CHECK(status(req("DELETE", "/t/T" + rel.substr(0, rel.find('/', 1)) + "/")) == 403);        // a folder above it
+        CHECK(status(req("PROPFIND", "/t/T" + rel + "/Protected/", "Depth: 1")) == 403);
+        server.set_protected_paths({});
+        CHECK(fs::create_directories(ext(deep / "off-share")));
+        CHECK(wsm::runtime::make_junction(ext(deep / "off-share"), tmpB));   // R's folder, outside T
+        CHECK(status(req("GET", "/t/T" + rel + "/off-share/keep.txt")) == 403);
+        CHECK(status(put("/t/T" + rel + "/off-share/x.txt", "x")) == 403 && !fs::exists(tmpB / "x.txt"));
+        CHECK(status(req("PROPFIND", "/t/T" + rel + "/off-share/", "Depth: 1")) == 403);
+        CHECK(RemoveDirectoryW(ext(deep / "off-share").c_str()));   // the link only
         fs::remove_all(ext(tmpA / (seg + "0")));
     }
 

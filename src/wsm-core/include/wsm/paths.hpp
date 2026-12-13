@@ -22,6 +22,26 @@ inline uint64_t root_id(const std::string& root) {
     return h;
 }
 
+// The path in extended-length form ("\\?\C:\..." or "\\?\UNC\server\share\..."), which the wide
+// Win32 file APIs open past MAX_PATH even where the LongPathsEnabled policy is off, its default
+// (L-113: hermit.manifest's longPathAware needs that policy too). GetFullPathNameW normalizes as
+// Win32 would ("/", "." and "..", the last name's trailing dots and spaces, the current folder),
+// so the result names the same file. Empty, already prefixed and device paths ("NUL") come back
+// unchanged. Only for handing to file APIs: never stored or shown to the user.
+inline std::filesystem::path long_path(const std::filesystem::path& p) {
+    const std::wstring& s = p.native();
+    if (s.empty() || s.rfind(L"\\\\?\\", 0) == 0 || s.rfind(L"\\\\.\\", 0) == 0 || s.rfind(L"\\??\\", 0) == 0) return p;
+    DWORD n = GetFullPathNameW(s.c_str(), 0, nullptr, nullptr);
+    if (n == 0) return p;
+    std::wstring full(n, L'\0');
+    n = GetFullPathNameW(s.c_str(), n, full.data(), nullptr);
+    if (n == 0 || n >= full.size()) return p;
+    full.resize(n);
+    if (full.rfind(L"\\\\.\\", 0) == 0 || full.rfind(L"\\\\?\\", 0) == 0) return p;
+    if (full.rfind(L"\\\\", 0) == 0) return std::filesystem::path(L"\\\\?\\UNC\\" + full.substr(2));
+    return std::filesystem::path(L"\\\\?\\" + full);
+}
+
 // %LOCALAPPDATA% (the environment wins over the shell folder so tests can redirect it).
 inline bool local_app_data(char (&out)[MAX_PATH]) {
     DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", out, MAX_PATH);
