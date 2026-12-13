@@ -331,7 +331,7 @@ target_link_libraries(hermit_clipboard_tests PRIVATE wsm-services)
 add_test(NAME hermit_clipboard_tests COMMAND hermit_clipboard_tests)
 
 add_executable(hermit_updater_tests hermit_updater_tests.cpp)
-target_link_libraries(hermit_updater_tests PRIVATE wsm-appman)
+target_link_libraries(hermit_updater_tests PRIVATE wsm-appman tweetnacl)
 add_test(NAME hermit_updater_tests COMMAND hermit_updater_tests)
 
 add_executable(hermit_app_registry_json_tests hermit_app_registry_json_tests.cpp)
