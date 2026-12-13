@@ -258,14 +258,12 @@ int main() {
     std::mutex apps_mu;  // the registry is shared by HTTP requests and the installer thread
     wsm::runtime::AppInstaller installer(wsm_root, runtime, streamer, apps, apps_mu);
     wsm::runtime::Updater updater(wsm_root);
-    // Update checks: first a few minutes after start (never competing with a cold boot), then
-    // the updater's own once-a-day rule; automatic installs only while macOS is stopped.
+    // Update checks (L-115): a few minutes after start (never competing with a cold boot), then
+    // the updater's own once-a-day rule. Nothing installs without the user's click.
     std::thread([&] {
         Sleep(3 * 60 * 1000);
         for (;;) {
-            const bool stopped = runtime.status().pid == 0 && !provisioner.busy() && !installer.busy() &&
-                                 !std::filesystem::exists(wsm_root + "\\runtime\\config\\setup-running");
-            updater.tick(stopped);
+            updater.tick();
             Sleep(10 * 60 * 1000);
         }
     }).detach();
@@ -695,6 +693,10 @@ int main() {
 
     wsm::runtime::TrayIcon tray;
     tray.start([](wsm::runtime::TrayAction action) { request_tray_action(action); });
+    updater.set_notifier([&tray](const std::string& version) {
+        const std::wstring v(version.begin(), version.end());   // a checked tag: ASCII only
+        tray.notify(L"Hermit " + v + L" is available", L"Open Hermit to read the notes and install it.");
+    });
 
     // The Quit branch is the only exit: it ends with ExitProcess (TD-14).
     for (;;) {

@@ -338,6 +338,19 @@ static int run(const std::filesystem::path& root_path, const std::filesystem::pa
     // R1 (TD-21): no update known, so nothing is shut down and no job starts.
     auto upd = router.dispatch(req("POST", "/api/update/install", with(H, json_ct), "{}"));
     CHECK(upd.status == 409 && nlohmann::json::parse(upd.body).at("error") == "Hermit is up to date.");
+    // L-115: update settings and "Skip this version" (no network: nothing is checked here).
+    const auto update_status = [&] { return nlohmann::json::parse(router.dispatch(req("GET", "/api/update/status", H)).body); };
+    CHECK(update_status().at("auto_check") == true && update_status().at("prereleases") == true);
+    CHECK(router.dispatch(req("POST", "/api/update/settings", with(H, json_ct), R"({"auto_check":false,"prereleases":false})")).status == 200);
+    CHECK(update_status().at("auto_check") == false && update_status().at("prereleases") == false);
+    CHECK(std::filesystem::exists(root_path / "runtime" / "config" / "update-check-off"));
+    CHECK(router.dispatch(req("POST", "/api/update/settings", with(H, json_ct), R"({"auto_check":true,"prereleases":true})")).status == 200);
+    CHECK(update_status().at("auto_check") == true && update_status().at("prereleases") == true);
+    CHECK(router.dispatch(req("POST", "/api/update/settings", with(H, json_ct), R"({"auto_check":"no"})")).status == 400);
+    CHECK(router.dispatch(req("POST", "/api/update/settings", with(H, json_ct), "{}")).status == 400);
+    CHECK(router.dispatch(req("POST", "/api/update/skip", with(H, json_ct), R"({"version":"0.3.1-rc1"})")).status == 200);
+    CHECK(update_status().at("skipped") == "0.3.1-rc1");
+    CHECK(router.dispatch(req("POST", "/api/update/skip", with(H, json_ct), R"({"version":"..\\x"})")).status == 400);
     auto cancel = router.dispatch(req("POST", "/api/setup/cancel", with(H, json_ct), "{}"));               // C2, idle
     CHECK(cancel.status == 409 && nlohmann::json::parse(cancel.body).at("error") == "Setup isn't running.");
     // C3: long routes answer 202 with a job; the result is polled while other calls go on.

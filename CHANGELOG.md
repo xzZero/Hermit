@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.3.2 (unreleased)
+## 0.3.3 (unreleased)
 
-User notes: [docs/release/0.3.2-notes.md](docs/release/0.3.2-notes.md).
+User notes: [docs/release/0.3.3-notes.md](docs/release/0.3.3-notes.md).
 
 ### Security
 
@@ -20,6 +20,35 @@ User notes: [docs/release/0.3.2-notes.md](docs/release/0.3.2-notes.md).
 - New `[user] passwordlessSudo` (default true), also a switch on Settings > Interop: writes or
   removes `/etc/sudoers.d/wsm` (checked with `visudo`, one rename). Off is refused until the
   privileged login works, and the guest script removes the rule only over that login.
+
+### Fixes
+
+- `hmt.exe` embeds `hermit.manifest` (longPathAware, UTF-8 code page) like hermitd, HermitManager,
+  hermitlaunch and hermitdbg; it had no manifest. A ctest checks every Hermit exe for it.
+
+### Build
+
+- `packaging\release-local.ps1`: `-ReimsSource`, `-InnoDir`, `-Strip` and `-Bash` have no
+  machine-specific default any more; each is required and checked before `-OutDir` is created.
+
+## 0.3.2
+
+User notes: [docs/release/0.3.2-notes.md](docs/release/0.3.2-notes.md).
+
+### Features
+
+- Update checks: at start and then once a day (or from Settings), Hermit reads the release list of
+  github.com/xzZero/Hermit, pre-releases included by default, and offers a newer version with a
+  tray notice and a banner (View notes, Install, Skip this version). Settings can turn the daily
+  check and pre-releases off. No other data is sent; offline the check is silent.
+
+### Security
+
+- Updates install only on the user's click. `SHA256SUMS-<version>.txt` must carry a valid Ed25519
+  signature (`SHA256SUMS-<version>.txt.sig`, made by the release workflow's `release-signing`
+  job) from the release key built into Hermit, and the installer must match its checksum; else
+  nothing runs and the download is deleted. The installer then runs interactively, started
+  directly (no command shell). Silent automatic installs and the winget path are removed.
 
 ### Build
 
