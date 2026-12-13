@@ -1073,6 +1073,16 @@ void WindowStreamer::watch_loop() {
                             // Avoid prewarming an app or cleaning up while its overlay is active.
                             while (running_.load() && (!setup_detection_known_.load() || setup_active_.load())) Sleep(500);
                             if (!running_.load()) return;
+                            // L-602: the Unicode Hex Input path only while it is macOS's current input
+                            // source (the user chooses it in macOS); read at every (re)connect.
+                            {
+                                std::string src;
+                                guest_exec("defaults read com.apple.HIToolbox AppleCurrentKeyboardLayoutInputSourceID 2>/dev/null",
+                                           &src, 15000);
+                                const bool hex = unicode_hex_source(src);
+                                { std::lock_guard<std::mutex> lk(held_mu_); keys_.unicode_hex = hex; }
+                                stream_log(root_) << "macOS input source: " << (hex ? "Unicode Hex Input (all layout characters)" : "not Unicode Hex Input (U.S. keys)") << "\n";
+                            }
                             // scp doesn't create folders, and cache cleanup inside macOS can remove it.
                             const std::string cache = guest_cache();
                             quick("mkdir -p ~/" + cache + "/icons ~/" + cache + "/inbox", nullptr, 15000);
@@ -2327,14 +2337,16 @@ bool WindowStreamer::on_key(const proto::InputKeyEvent& ev) {
     release_held_input(false, q);
     std::vector<QKey> events;   // one key, a translated shortcut (translateShortcuts) or an AltGr character
     const auto held = [this](uint32_t vk) { return compositor_.key_down(vk); };
-    // L-602: the layout of the focused Hermit window's thread (a layout switch changes only that).
-    const wchar_t altgr = ev.pressed && held(VK_RMENU)
-        ? altgr_char(ev.vk_code, held(VK_LSHIFT) || held(VK_RSHIFT),
-                     GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), nullptr)))
+    // L-602: the character the layout of the focused Hermit window's thread types for this press
+    // (a layout switch changes only that thread).
+    bool dead = false;
+    const wchar_t ch = ev.pressed
+        ? layout_char(ev.vk_code, held(VK_LSHIFT) || held(VK_RSHIFT), held(VK_RMENU), (GetKeyState(VK_CAPITAL) & 1) != 0,
+                      GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), nullptr)), dead)
         : 0;
     {
         std::lock_guard<std::mutex> lk(held_mu_);
-        events = keys_.key(ev.vk_code, ev.pressed != 0, held, altgr);
+        events = keys_.key(ev.vk_code, ev.pressed != 0, held, ch, dead);
         for (const auto& e : events) {
             if (e.down) held_keys_[e.qcode] = e.vk;
             else held_keys_.erase(e.qcode);
