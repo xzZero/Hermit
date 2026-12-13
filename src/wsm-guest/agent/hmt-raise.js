@@ -32,6 +32,13 @@ function appWindows(pid) {
                .map(function (w) { return w.kCGWindowNumber; });
 }
 
+// Window wid's bounds on screen ({X, Y, Width, Height}, top-left origin as Accessibility's).
+function cgBounds(pid, wid) {
+    var list = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1 | 16, 0))) || [];
+    var w = list.filter(function (w) { return w.kCGWindowOwnerPID === pid && w.kCGWindowNumber === wid; })[0];
+    return w && w.kCGWindowBounds;
+}
+
 // JXA hands Accessibility objects back either as Ref or as ObjC object depending on the call;
 // try the value as it is, then converted (the error text reaches window-stream.log once).
 function both(x, cast, f) {
@@ -72,27 +79,56 @@ function raise(dir, out) {
     for (var k = 0; k < order.length && k < 5; k++) {
         if (age() > 4) break;
         if (order[k] >= n) continue;
-        var raised = null, before = appWindows(pid)[0];
+        var before = appWindows(pid)[0];
         var e = both(wins.objectAtIndex(order[k]), ObjC.castObjectToRef, function (w) {
             var r = $.AXUIElementPerformAction(w, $('AXRaise'));
             $.AXUIElementSetAttributeValue(w, $('AXMain'), yes);
-            raised = w;
             return r;
         });
         if (e !== 0 && k === 0) return 'error AXRaise ' + e;
         for (var t = 0; t < 10; t++) {
             if (appWindows(pid)[0] !== wid) { delay(0.03); continue; }
             if (!close) return 'ok';
-            // Close only the element whose raise brought the window to the front, or Accessibility's
-            // front window when it was in front already: never another window of the app.
-            if (before !== wid || order[k] === 0) return pressClose(raised);
+            // Close only after this try's raise brought the window to the front, or when it was the
+            // first try and the window was in front already.
+            if (before !== wid || order[k] === 0) return closeFront(app, pid, wid);
             break;
         }
     }
     return 'missed';
 }
 
-// The raised window's red button, pressed as a click on it would be (the app may still ask to save).
+// L-9.2: a slow AXRaise of an earlier try can land late and bring wid to the front while another
+// element was raised last, so the press goes to the app's main window, and only while wid is in
+// front and that window's position and size are wid's; otherwise 'missed' (hermitd falls back).
+// shortcut: windows stacked exactly have equal bounds, so this cannot tell them apart; the main
+// window is then trusted to be the one the window server shows in front.
+function closeFront(app, pid, wid) {
+    var ref = Ref(), b = cgBounds(pid, wid);
+    if (!b || $.AXUIElementCopyAttributeValue(app, $('AXMainWindow'), ref) !== 0) return 'missed';
+    return both(ref[0], ObjC.castObjectToRef, function (w) {
+        var p = axPair(w, 'AXPosition'), s = axPair(w, 'AXSize');
+        if (!p || !s) throw new Error('AXPosition/AXSize unreadable');
+        var d = [p[0] - b.X, p[1] - b.Y, s[0] - b.Width, s[1] - b.Height];
+        if (!d.every(function (x) { return Math.abs(x) <= 1; }) || appWindows(pid)[0] !== wid) return 'missed';
+        return pressClose(w);
+    });
+}
+
+// An AXPosition or AXSize as [x, y] or [w, h], read from the value's description
+// ("x:176.000000 y:306.000000"): JXA cannot hand AXValueGetValue a pointer to a struct.
+function axPair(w, name) {
+    var ref = Ref();
+    if ($.AXUIElementCopyAttributeValue(w, $(name), ref) !== 0) return null;
+    var text = both(ref[0], ObjC.castRefToObject, function (v) {
+        if (v.description === undefined) throw new Error('not an object');
+        return ObjC.unwrap(v.description);
+    });
+    var m = /[xw]:\s*(-?[\d.]+)\s+[yh]:\s*(-?[\d.]+)/.exec(String(text));
+    return m ? [Number(m[1]), Number(m[2])] : null;
+}
+
+// The window's red button, pressed as a click on it would be (the app may still ask to save).
 function pressClose(w) {
     var ref = Ref();
     var err = $.AXUIElementCopyAttributeValue(w, $('AXCloseButton'), ref);
