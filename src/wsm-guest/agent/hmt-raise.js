@@ -8,7 +8,7 @@
 //   ok        the window is now the app's front window and the app is frontmost
 //   noperm    Accessibility is off for hmt-raise (nothing is asked; hermitd shows a hint)
 //   missed    no window of the app came to the front as that window
-//   error ... a bad request or an unexpected failure
+//   error ... a bad or stale request (older than 8 s), or an unexpected failure
 // It never waits for the user, and each Accessibility call gives up after 1 s.
 ObjC.import('AppKit');
 ObjC.import('ApplicationServices');
@@ -27,20 +27,33 @@ function appWindows(pid) {
                .map(function (w) { return w.kCGWindowNumber; });
 }
 
+// JXA hands Accessibility objects back either as Ref or as ObjC object depending on the call;
+// try the value as it is, then converted (the error text reaches window-stream.log once).
+function both(x, cast, f) {
+    try { return f(x); } catch (e) { return f(cast(x)); }
+}
+
 function raise(dir) {
-    var req = $.NSString.stringWithContentsOfFileEncodingError(dir + 'raise.req', $.NSUTF8StringEncoding, null);
+    var path = dir + 'raise.req';
+    var req = $.NSString.stringWithContentsOfFileEncodingError(path, $.NSUTF8StringEncoding, null);
     var a = (req && !req.isNil()) ? ObjC.unwrap(req).trim().split(/\s+/).map(Number) : [];
     var pid = a[0], wid = a[1];
     if (!(pid > 0 && wid > 0)) return 'error request';
     if (!$.AXIsProcessTrusted()) return 'noperm';
+    // hermitd waits 8 s; an older request (a slow first start, or the warm-up start after setup)
+    // is no longer what the user picked, so nothing is raised.
+    var attrs = $.NSFileManager.defaultManager.attributesOfItemAtPathError(path, null);
+    if (!attrs || attrs.isNil() || -attrs.fileModificationDate.timeIntervalSinceNow > 8) return 'error stale request';
     var rank = appWindows(pid).indexOf(wid);
     if (rank < 0) return 'error no such window';
     var app = $.AXUIElementCreateApplication(pid);
     $.AXUIElementSetMessagingTimeout(app, 1);
     var ref = Ref();
+    // Attribute and action names must be NSStrings: a JS string gives kAXErrorIllegalArgument.
     var err = $.AXUIElementCopyAttributeValue(app, $('AXWindows'), ref);
     if (err !== 0) return 'error AXWindows ' + err;
-    var wins = ObjC.castRefToObject(ref[0]), n = Math.min(Number(wins.count), 50);
+    var wins = both(ref[0], ObjC.castRefToObject, function (x) { x.count; return x; });
+    var n = Math.min(Number(wins.count), 50);
     var yes = $.NSNumber.numberWithBool(true);
     $.AXUIElementSetAttributeValue(app, $('AXFrontmost'), yes);
     // Accessibility lists an app's windows front to back like the window server, so the window at
@@ -49,9 +62,12 @@ function raise(dir) {
     for (var i = 0; i < n; i++) if (i !== rank) order.push(i);
     for (var k = 0; k < order.length; k++) {
         if (order[k] >= n) continue;
-        var w = ObjC.castObjectToRef(wins.objectAtIndex(order[k]));
-        $.AXUIElementPerformAction(w, $('AXRaise'));
-        $.AXUIElementSetAttributeValue(w, $('AXMain'), yes);
+        var e = both(wins.objectAtIndex(order[k]), ObjC.castObjectToRef, function (w) {
+            var r = $.AXUIElementPerformAction(w, $('AXRaise'));
+            $.AXUIElementSetAttributeValue(w, $('AXMain'), yes);
+            return r;
+        });
+        if (e !== 0 && k === 0) return 'error AXRaise ' + e;
         for (var t = 0; t < 10; t++) {
             if (appWindows(pid)[0] === wid) return 'ok';
             delay(0.03);
