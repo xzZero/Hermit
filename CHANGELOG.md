@@ -25,6 +25,11 @@ User notes: [docs/release/0.3.3-notes.md](docs/release/0.3.3-notes.md).
 
 - `hmt.exe` embeds `hermit.manifest` (longPathAware, UTF-8 code page) like hermitd, HermitManager,
   hermitlaunch and hermitdbg; it had no manifest. A ctest checks every Hermit exe for it.
+- Window streamer: `stop()` terminates both guest shells (the user's and the root shell) under
+  `handle_mu_` (it read the handles without a lock while `quick()` could replace them), and no new
+  shell starts after `stop()`. The wait for detached helpers at destruction is bounded (60 s):
+  past it Hermit logs the count to `logs\runtime.log` and exits instead of freeing the streamer
+  under them.
 
 ### Build
 
