@@ -139,6 +139,7 @@ int main() {
         CHECK(edge_retry(DragEnd::Missed, 0, 119, 1920) == std::optional<int>(119));
         CHECK(!edge_retry(DragEnd::Stopped, 1072, 1079, 1080));   // past the screen's edge: no use
         CHECK(!edge_retry(DragEnd::Stopped, 33, 30, 1080));       // 3 points: Tahoe's margin, not a row
+        CHECK(!edge_retry(DragEnd::Stopped, 37, 30, 1080));       // 7 points below the bar (Tahoe VM run): not a row
         CHECK(!edge_retry(DragEnd::Stopped, 400, 160, 1920));     // far short (a minimum size): no
         CHECK(!edge_retry(DragEnd::Reached, 1011, 1011, 1080));
     }
