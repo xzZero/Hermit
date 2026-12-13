@@ -1,29 +1,17 @@
 # Changelog
 
-## 0.3.4 (unreleased)
+## 0.3.3 (unreleased)
 
-User notes: [docs/release/0.3.4-notes.md](docs/release/0.3.4-notes.md).
+User notes: [docs/release/0.3.3-notes.md](docs/release/0.3.3-notes.md).
 
 ### Build
 
 - `packaging\release-local.ps1`: `-ReimsSource`, `-InnoDir`, `-Strip` and `-Bash` have no
   machine-specific default any more; each is required and checked before `-OutDir` is created.
 
-## 0.3.2 (unreleased)
+## 0.3.2
 
 User notes: [docs/release/0.3.2-notes.md](docs/release/0.3.2-notes.md).
-
-### Build
-
-- `reims-ctl.exe` and `reims-util.exe` are built from their pinned sources on GitHub's runner,
-  bit-identical across two builds and pinned by SHA-256, instead of being copied from WSM 0.2.6
-  (L-810). `reims-ctl --version` now names the reims-vgpu commit it was built from, and Hermit
-  checks the whole line. The GPU option ROM and kexts are reims-vgpu's own prebuilt files at the
-  same commit (unchanged bytes). The release build no longer downloads anything from WSM.
-
-## 0.3.1
-
-User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
 
 ### Features
 
@@ -39,6 +27,18 @@ User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
   job) from the release key built into Hermit, and the installer must match its checksum; else
   nothing runs and the download is deleted. The installer then runs interactively, started
   directly (no command shell). Silent automatic installs and the winget path are removed.
+
+### Build
+
+- `reims-ctl.exe` and `reims-util.exe` are built from their pinned sources on GitHub's runner,
+  bit-identical across two builds and pinned by SHA-256, instead of being copied from WSM 0.2.6
+  (L-810). `reims-ctl --version` now names the reims-vgpu commit it was built from, and Hermit
+  checks the whole line. The GPU option ROM and kexts are reims-vgpu's own prebuilt files at the
+  same commit (unchanged bytes). The release build no longer downloads anything from WSM.
+
+## 0.3.1
+
+User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
 
 ### Build
 
