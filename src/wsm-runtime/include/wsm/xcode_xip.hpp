@@ -5,6 +5,9 @@
 // silicon only), and room for it on the drive that holds the macOS runtime. No Apple ID: Hermit
 // never downloads Xcode itself.
 #include "wsm/guest_app_path.hpp"
+#include "wsm/runtime_storage.hpp"
+
+#include <windows.h>
 
 #include <cstdint>
 #include <filesystem>
@@ -73,13 +76,57 @@ inline XcodeXipCheck check_xcode_xip(const std::string& file_name, const std::st
     return r;
 }
 
-// Red test commit: not implemented yet.
-inline bool is_unc_path(const std::string&) { return false; }
+// I-28.3: a .xip on another computer (\\host\share or a mapped network drive) is refused:
+// opening it there can send the user's Windows credentials (NTLM) to that host.
+inline bool is_unc_path(const std::string& utf8) {
+    return utf8.size() >= 2 && (utf8[0] == '\\' || utf8[0] == '/') && (utf8[1] == '\\' || utf8[1] == '/');
+}
+
 struct XcodeFileCheck : XcodeXipCheck {
     uint64_t free_bytes = 0;
 };
-inline XcodeFileCheck check_xcode_file(const std::string&, const std::string&) { return {}; }
-inline std::string xcode_root_command(const std::string&, const std::vector<std::string>&) { return {}; }
+
+// The whole check of a .xip on this PC (path in UTF-8): local, a regular file, then
+// check_xcode_xip with its first bytes, its size and the free space where the runtime is
+// stored (storage_root: hermitd's root). Used when the user picks it and again when a choice
+// that waited for setup starts (I-28.4).
+inline XcodeFileCheck check_xcode_file(const std::string& utf8, const std::string& storage_root) {
+    XcodeFileCheck r;
+    const std::filesystem::path p(std::u8string(reinterpret_cast<const char8_t*>(utf8.data()), utf8.size()));
+    if (is_unc_path(utf8) || (p.has_root_name() && GetDriveTypeW((p.root_name().wstring() + L"\\").c_str()) == DRIVE_REMOTE)) {
+        r.error = "That file is on another computer. Copy the .xip to a drive of this PC first.";
+        return r;
+    }
+    std::error_code ec;
+    if (utf8.empty() || !std::filesystem::is_regular_file(p, ec)) {
+        r.error = "That file couldn't be found. It may have been moved.";
+        return r;
+    }
+    std::string head(4, '\0');
+    {
+        std::ifstream in(p, std::ios::binary);
+        in.read(head.data(), 4);
+        head.resize(static_cast<size_t>(in.gcount()));
+    }
+    const uint64_t size = std::filesystem::file_size(p, ec);
+    ULARGE_INTEGER free_bytes{};
+    GetDiskFreeSpaceExW(existing_ancestor(runtime_storage_path(storage_root)).c_str(), &free_bytes, nullptr, nullptr);
+    r.free_bytes = free_bytes.QuadPart;
+    const auto name = p.filename().u8string();
+    static_cast<XcodeXipCheck&>(r) = check_xcode_xip(std::string(name.begin(), name.end()), head, ec ? 0 : size, r.free_bytes);
+    return r;
+}
+
+// M-28.1: the guest command that runs hermit-xcode-root.sh as root: the script goes inline
+// (base64), never as a file the macOS user can change, to /bin/sh under "env -i" with a system
+// PATH (no start-up file, no inherited environment). Today the root step is the runtime user's
+// passwordless sudo; once #27 (root channel) is on main, only this prefix changes to its runner.
+inline std::string xcode_root_command(const std::string& script, const std::vector<std::string>& args) {
+    std::string cmd = "sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/sh -c "
+                      "'printf %s \"$0\" | /usr/bin/base64 -D | /bin/sh -s -- \"$@\"' " + guest_command_base64(script);
+    for (const auto& a : args) cmd += " " + guest_shell_quote(a);
+    return cmd;
+}
 
 // An Xcode chosen in the setup wizard waits in this file (its UTF-8 path) until macOS is set up;
 // hermitd then starts its install. config_dir: the instance's config folder.

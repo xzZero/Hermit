@@ -18,8 +18,11 @@ User notes: [docs/release/0.3.2-notes.md](docs/release/0.3.2-notes.md).
   user's own Xcode `.xip`. hermitd checks it first (`POST /api/xcode/check`: a xar archive, Xcode
   26 or earlier by Apple's file name, free space on the runtime drive). A choice made before macOS
   is set up waits in `<instance config>\xcode-pending` and starts once the runtime is ready
-  (`/api/xcode/install`, `/api/xcode/status`, `/api/xcode/cancel`). Cancel stops xip, the copy into
-  `/Applications` (a half-copied app is removed) and the iOS platform download.
+  (`/api/xcode/install`, `/api/xcode/status`, `/api/xcode/cancel`). The user unpacks the .xip; root
+  (`hermit-xcode-root.sh`, sent inline to `/bin/sh` under `env -i`) copies Xcode into a root-only
+  folder, makes it root:wheel and checks Apple's signature before it runs anything from it. A .xip
+  on another computer is refused, and a waiting choice is checked again when it starts. Cancel stops
+  only that job's xip, copy and iOS platform download.
 
 ## 0.3.1
 

@@ -165,6 +165,17 @@ handle_file() {
             ( cd "$out" && xip --expand "$x" >&2 ) || fail "the archive couldn't be unpacked"
             rm -f "$x"
             for a in "$out"/*.app; do intel_runnable "$a" || exit 1; done
+            # Security review M-28.1: Xcode is not copied here. It stays unpacked (as the user) in
+            # $WSM_XCODE_STAGE and the host runs hermit-xcode-root.sh, which makes the copy in
+            # /Applications root-owned and checks Apple's signature before root runs any of it.
+            local xc=("$out"/*.app)
+            if [[ -n "${WSM_XCODE_STAGE-}" && ${#xc} == 1 &&
+                  $(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$xc[1]/Contents/Info.plist" 2>/dev/null) == com.apple.dt.Xcode ]]; then
+                rm -rf "$WSM_XCODE_STAGE"; mkdir -p "$WSM_XCODE_STAGE"
+                mv "$xc[1]" "$WSM_XCODE_STAGE/" || fail "couldn't keep the unpacked ${xc[1]:t}"
+                printf 'XCODE %s\n' "$WSM_XCODE_STAGE/${xc[1]:t}"
+                exit 0
+            fi
             handle_dir "$out" ;;
         *.tar|*.tar.gz|*.tgz|*.tar.bz2|*.tar.xz)
             stage "Unpacking"

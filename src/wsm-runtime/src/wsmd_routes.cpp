@@ -2132,26 +2132,13 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
 
     // 0.3.2 "Install Xcode for iOS development" (setup wizard, Settings > Developer). The user's own
     // .xip from developer.apple.com, checked on Windows before anything reaches macOS
-    // (xcode_xip.hpp); free space is the runtime drive's. Null when the body has no path.
+    // (check_xcode_file); free space is the runtime drive's. Null when the body has no path.
     const auto xcode_check = [&ctx](const json& j, std::string& path) -> json {
         const auto f = j.find("path");
         if (f == j.end() || !f->is_string() || f->get<std::string>().empty()) return nullptr;
         path = f->get<std::string>();
-        const std::filesystem::path p(std::u8string(reinterpret_cast<const char8_t*>(path.data()), path.size()));
-        std::error_code ec;
-        if (!std::filesystem::is_regular_file(p, ec)) return {{"ok", false}, {"error", "That file couldn't be found. It may have been moved."}};
-        std::string head(4, '\0');
-        {
-            std::ifstream in(p, std::ios::binary);
-            in.read(head.data(), 4);
-            head.resize(static_cast<size_t>(in.gcount()));
-        }
-        const uint64_t size = std::filesystem::file_size(p, ec);
-        ULARGE_INTEGER free_bytes{};
-        GetDiskFreeSpaceExW(wsm::runtime::existing_ancestor(wsm::runtime::runtime_storage_path(ctx.root)).c_str(), &free_bytes, nullptr, nullptr);
-        const auto name = p.filename().u8string();
-        const auto c = wsm::runtime::check_xcode_xip(std::string(name.begin(), name.end()), head, ec ? 0 : size, free_bytes.QuadPart);
-        json out{{"ok", c.ok}, {"version", c.version}, {"need_bytes", c.need_bytes}, {"free_bytes", static_cast<uint64_t>(free_bytes.QuadPart)}};
+        const auto c = wsm::runtime::check_xcode_file(path, ctx.root);
+        json out{{"ok", c.ok}, {"version", c.version}, {"need_bytes", c.need_bytes}, {"free_bytes", c.free_bytes}};
         if (!c.ok) out["error"] = c.error;
         return out;
     };

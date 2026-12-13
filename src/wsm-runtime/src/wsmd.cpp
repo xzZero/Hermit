@@ -590,7 +590,9 @@ int main() {
             // background, licence accepted as upstream WSM does, with the iOS platform).
             if (!provisioner.busy()) {
                 if (const auto xip = wsm::runtime::take_pending_xcode(runtime.current().config_dir()); !xip.empty()) {
-                    installer.start(xip, false, true, true);
+                    // I-28.4: the file may have changed since the wizard checked it.
+                    if (const auto c = wsm::runtime::check_xcode_file(xip, wsm_root); c.ok) installer.start(xip, false, true, true);
+                    else wsm::runtime::append_log(wsm_root + "\\logs\\runtime.log", "Xcode from setup not installed: " + c.error + "\n");
                     continue;
                 }
             }
