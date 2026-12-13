@@ -108,6 +108,12 @@ On keyboards with AltGr (for example German or French), AltGr characters such as
 
 `hmt` works like `wsl`: it runs a command in macOS, or opens a macOS shell. Run `hmt --help` for the full list.
 
+### Terminals
+
+- **PowerShell or Command Prompt.** The installer puts `hmt` on your user PATH. Open a new terminal after installing, then type `hmt` for a macOS shell or `hmt <command>` to run one command. Windows paths in arguments to `--cd` work, for example `hmt --cd C:\Hermit-share ls`.
+- **Windows Terminal.** Run `hmt --integrate` once. It adds a **Hermit (macOS)** profile to Windows Terminal, which opens a macOS shell. It also adds `Host hermit` (and `hermit-<name>` for other instances) to `%USERPROFILE%\.ssh\config`, so `ssh hermit` works. Hermit writes its own Windows Terminal fragment file and never edits Windows Terminal's `settings.json`. `hmt --integrate --remove` removes both.
+- **The Mac Terminal app.** You can also open Terminal from the Start menu like any other Mac app. It runs in its own window.
+
 ### Run commands
 
 | Command | What it does |

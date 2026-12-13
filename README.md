@@ -8,7 +8,9 @@ Hermit runs macOS in a virtual machine on your Windows PC and shows each Mac app
 
 ## Screenshots
 
-<!-- SCREENSHOTS -->
+<p align="center">
+  <img src="assets/screenshots/hermit-manager.png" alt="The Hermit window on Windows, listing Mac apps such as Safari, App Store and Xcode" width="760">
+</p>
 
 ## Features
 
@@ -17,7 +19,7 @@ Hermit runs macOS in a virtual machine on your Windows PC and shows each Mac app
 - **Clipboard.** Text copy and paste works both ways. Text that Windows password managers mark as private stays on Windows.
 - **Keyboard.** Ctrl acts as Command by default, or choose a Mac-style layout. Each modifier key can be remapped.
 - **Shared folders.** Windows folders appear in macOS under `~/Windows`. A `Hermit-share` folder is shared by default.
-- **`hmt` command line.** Run macOS commands from Windows, convert paths, and manage, export, snapshot and resize instances.
+- **Terminal.** `hmt` runs macOS commands from PowerShell or Command Prompt, or opens a macOS shell, like `wsl`. `hmt --integrate` adds a **Hermit (macOS)** Windows Terminal profile and an `ssh hermit` entry. `hmt` also converts paths and manages, exports, snapshots and resizes instances.
 - **macOS versions.** macOS Tahoe is supported and is what the setup window installs. Sonoma and Sequoia can be installed with `hmt --install --version` and are experimental.
 - **Developer tools.** `hmt --devtools` installs the Xcode Command Line Tools and MacPorts. `hmt --xcode-install` installs Xcode from Apple's `.xip`.
 - **iOS Simulator (experimental).** The `hmt-sim` command in macOS drives the iOS Simulator once Xcode is installed.
@@ -61,7 +63,7 @@ Only run a file whose hash matches the published `SHA256SUMS` file.
 1. Start **Hermit** from the Start menu. The setup window opens.
 2. Check the requirements it shows, read Apple's licence, and select **Install**. Setup downloads macOS from Apple and installs it. This takes about 75 minutes on an SSD. You can keep using your PC.
 3. When setup has finished, Mac apps appear in the Start menu. Open one, such as Safari or Calculator.
-4. In a terminal, try `hmt sw_vers` to run a command in macOS, or `hmt` for a macOS shell.
+4. In PowerShell or Command Prompt, try `hmt sw_vers` to run a command in macOS, or `hmt` for a macOS shell. Run `hmt --integrate` to add a **Hermit (macOS)** profile to Windows Terminal.
 
 Read the [user guide](docs/USER-GUIDE.md) for everything else: keyboard, shared folders, settings, USB, backups, uninstalling and troubleshooting.
 
