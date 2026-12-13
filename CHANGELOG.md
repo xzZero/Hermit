@@ -1,8 +1,10 @@
 # Changelog
 
-## 0.3.4
+## 1.0.0
 
-User notes: [docs/release/0.3.4-notes.md](docs/release/0.3.4-notes.md).
+User notes: [docs/release/1.0.0-notes.md](docs/release/1.0.0-notes.md).
+
+Hermit 1.0.0 is the first stable release.
 
 ### Features
 

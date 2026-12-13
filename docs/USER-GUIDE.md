@@ -2,7 +2,7 @@
 
 Hermit runs macOS in a virtual machine on Windows and shows each Mac app in its own Windows window. This guide covers installing Hermit, using Mac apps, the `hmt` command, settings and troubleshooting.
 
-Hermit is an early release. Some features are marked experimental: they may not work on every PC.
+Some features are marked experimental: they may not work on every PC.
 
 ## Contents
 
