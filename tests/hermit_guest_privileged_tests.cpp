@@ -40,7 +40,7 @@ int main() {
                             "HERMIT_USER=wsm HERMIT_HOME=/Users/wsm /bin/zsh -f -c ";
     CHECK(root_command("id") == env + "'id'");
     CHECK(root_command("echo 'a'") == env + "'echo '\\''a'\\'''");
-    CHECK(root_command("x").find("HOME=/Users/wsm") == std::string::npos);
+    CHECK(root_command("x").find(" HOME=/Users/wsm") == std::string::npos);   // HERMIT_HOME names it; HOME is root's
     // A root script comes on stdin, read whole before it runs: never a file the user can write.
     CHECK(root_script_command("/bin/zsh -f", "wsm-trim.sh") == "/bin/zsh -f -c \"$(/bin/cat)\" wsm-trim.sh");
     // The root part of /api/apps/remove: only a plain /Applications bundle, quoted (review I-27.4).
