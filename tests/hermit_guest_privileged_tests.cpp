@@ -37,7 +37,7 @@ int main() {
     // Root: through sudo, in a clean environment with root's HOME and zsh -f, so no file of the
     // macOS user (~/.zshenv, ZDOTDIR) is read (review H-27.1). HERMIT_USER/HERMIT_HOME name the user.
     const std::string env = "sudo -n /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/root LANG=en_US.UTF-8 "
-                            "HERMIT_USER=wsm HERMIT_HOME=/Users/wsm /bin/zsh -f -c ";
+                            "HERMIT_USER=wsm HERMIT_HOME=/Users/wsm SUDO_USER=$(/usr/bin/id -un) /bin/zsh -f -c ";
     CHECK(root_command("id") == env + "'id'");
     CHECK(root_command("echo 'a'") == env + "'echo '\\''a'\\'''");
     CHECK(root_command("x").find(" HOME=/Users/wsm") == std::string::npos);   // HERMIT_HOME names it; HOME is root's

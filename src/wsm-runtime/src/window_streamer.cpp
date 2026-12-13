@@ -664,7 +664,8 @@ bool WindowStreamer::ensure_privileged_login() {
     if (!script.empty() && !key.empty()) {
         GuestSsh user = guest_ssh_for_root(root_);   // marker gone: the runtime user's login
         user.as_root = true;
-        try { rc = run_guest_setup(user, privileged_setup_stdin(script, key, std::nullopt), 60000); }
+        // Up to 3 minutes: on a busy first start (load 14) dscl, visudo and sshd -t took over a minute.
+        try { rc = run_guest_setup(user, privileged_setup_stdin(script, key, std::nullopt), 180000); }
         catch (const std::invalid_argument& e) { stream_log(root_) << "Privileged login not sent: " << e.what() << "\n"; }
     }
     stream_log(root_) << "Privileged login setup exited with " << rc << "\n";
@@ -682,7 +683,7 @@ int WindowStreamer::apply_wsm_sudo(bool on) {
     // "off" over another login is refused by the script itself: Hermit keeps a way in. The key goes
     // along, so each start also renews _hermit's key, its "no password" and sshd's key-only block.
     int rc = -1;
-    try { rc = run_guest_setup(g, privileged_setup_stdin(script, read_text_file(active_vm(root_).guest_dir() / "id_ed25519.pub"), on), 30000); }
+    try { rc = run_guest_setup(g, privileged_setup_stdin(script, read_text_file(active_vm(root_).guest_dir() / "id_ed25519.pub"), on), 50000); }
     catch (const std::invalid_argument& e) { stream_log(root_) << "Privileged login not sent: " << e.what() << "\n"; }
     stream_log(root_) << "Passwordless sudo for the macOS user " << (on ? "on" : "off") << ": exit " << rc << "\n";
     return rc == 0 ? 1 : -1;
