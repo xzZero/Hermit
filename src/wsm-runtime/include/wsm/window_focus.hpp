@@ -125,7 +125,7 @@ inline std::optional<int> edge_retry(DragEnd end, int now, int target, int size)
     if (end != DragEnd::Stopped && end != DragEnd::Missed) return std::nullopt;
     const int d = target - now;
     if (std::abs(d) > 40) return end == DragEnd::Missed ? std::optional<int>(target) : std::nullopt;
-    if (std::abs(d) < 5) return std::nullopt;   // Tahoe's 3-point margin, not a row
+    if (std::abs(d) < 8) return std::nullopt;   // Tahoe's 3-point side and 7-point top margins, not a row
     const int e = target + (d > 0 ? 3 : -3);
     return e >= 0 && e < size ? std::optional<int>(e) : std::nullopt;
 }
