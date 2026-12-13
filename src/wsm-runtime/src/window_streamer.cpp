@@ -2140,14 +2140,16 @@ bool WindowStreamer::on_key(const proto::InputKeyEvent& ev) {
     release_held_input(false, q);
     std::vector<QKey> events;   // one key, a translated shortcut (translateShortcuts) or an AltGr character
     const auto held = [this](uint32_t vk) { return compositor_.key_down(vk); };
-    // L-602: the layout of the focused Hermit window's thread (a layout switch changes only that).
-    const wchar_t altgr = ev.pressed && held(VK_RMENU)
-        ? altgr_char(ev.vk_code, held(VK_LSHIFT) || held(VK_RSHIFT),
-                     GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), nullptr)))
+    // L-602: the character the layout of the focused Hermit window's thread types for this press
+    // (a layout switch changes only that thread).
+    bool dead = false;
+    const wchar_t ch = ev.pressed
+        ? layout_char(ev.vk_code, held(VK_LSHIFT) || held(VK_RSHIFT), held(VK_RMENU), (GetKeyState(VK_CAPITAL) & 1) != 0,
+                      GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), nullptr)), dead)
         : 0;
     {
         std::lock_guard<std::mutex> lk(held_mu_);
-        events = keys_.key(ev.vk_code, ev.pressed != 0, held, altgr);
+        events = keys_.key(ev.vk_code, ev.pressed != 0, held, ch, dead);
         for (const auto& e : events) {
             if (e.down) held_keys_[e.qcode] = e.vk;
             else held_keys_.erase(e.qcode);

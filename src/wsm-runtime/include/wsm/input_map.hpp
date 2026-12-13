@@ -2,6 +2,8 @@
 // Windows input to the guest's QEMU input events (TD-26).
 #include <windows.h>
 
+#pragma comment(lib, "Normaliz.lib")   // NormalizeString (compose_dead)
+
 #include "wsm/qmp_unix.hpp"
 
 #include <array>
@@ -200,6 +202,31 @@ inline std::string map_vk_to_qcode(const KeyboardMap& m, uint32_t vk) {
     }
 }
 
+// L-602: the combining mark for a dead key's own character; 0 for none.
+inline wchar_t dead_combining(wchar_t d) {
+    switch (d) {
+        case L'`': return 0x0300;     case 0x00B4: case L'\'': return 0x0301;
+        case L'^': return 0x0302;     case L'~': return 0x0303;
+        case 0x00AF: return 0x0304;   case 0x02D8: return 0x0306;
+        case 0x02D9: return 0x0307;   case 0x00A8: case L'"': return 0x0308;
+        case 0x00B0: case 0x02DA: return 0x030A;
+        case 0x02DD: return 0x030B;   case 0x02C7: return 0x030C;
+        case 0x00B8: return 0x0327;   case 0x02DB: return 0x0328;
+        default: return 0;
+    }
+}
+
+// The one character Windows types for dead key d then c: the dead key's own character for a
+// space, else c with d's mark composed (NFC); 0 when they do not compose (both are typed).
+inline wchar_t compose_dead(wchar_t d, wchar_t c) {
+    if (c == L' ') return d;
+    const wchar_t mark = dead_combining(d);
+    if (!mark) return 0;
+    const wchar_t in[2] = {c, mark};
+    wchar_t out[4] = {};
+    return NormalizeString(NormalizationC, in, 2, out, 4) == 1 ? out[0] : 0;
+}
+
 // One QEMU key event; vk is the Windows key whose release ends it (the runtime's held-key check).
 struct QKey { std::string qcode; bool down; uint32_t vk = 0; };
 
@@ -211,35 +238,45 @@ class KeyMapper {
 public:
     KeyboardMap map;
 
-    // held(vk): is this Windows key down now (GetAsyncKeyState in the runtime). altgr: the
-    // character the Windows layout types for this key with AltGr (altgr_char), 0 for none.
-    std::vector<QKey> key(uint32_t vk, bool down, const std::function<bool(uint32_t)>& held, wchar_t altgr = 0, bool dead = false) {
-        (void)dead;   // L-602: dead keys, not handled yet
-        // L-602: an AltGr character goes as the U.S. key that types it (macOS's U.S. input
-        // source, as the other keys assume), once per press: Option+key would type macOS's own
-        // Option character (oe for AltGr+Q on German, not @). Only while Right Alt sends Option.
-        if (vk < 256 && text_[vk]) {
+    // held(vk): is this Windows key down now (GetAsyncKeyState in the runtime). ch: the
+    // character the Windows layout types for this press (layout_char), 0 for none; dead: ch is
+    // a dead key's own character.
+    std::vector<QKey> key(uint32_t vk, bool down, const std::function<bool(uint32_t)>& held, wchar_t ch = 0,
+                          bool dead = false) {
+        if (vk < 256 && text_[vk]) {   // a press sent as text: its repeats and release send nothing
             if (!down) text_[vk] = false;
             return {};
         }
-        wsm::core::QmpKeySpec t{};
-        if (down && altgr >= 0x20 && altgr < 0x7f && keyboard_target(map, 5) == MacKey::Option && held(VK_RMENU) &&
-            vk < 256 && wsm::core::ascii_to_qmp_key(static_cast<char>(altgr), t)) {
-            text_[vk] = true;
-            std::vector<QKey> shifts;   // Shift keys to change around the character, as pressed
-            const bool shift_held = held(VK_LSHIFT) || held(VK_RSHIFT);
-            if (t.shift && !shift_held) shifts.push_back({"shift", true, VK_LSHIFT});
-            if (!t.shift) {
-                if (held(VK_LSHIFT)) shifts.push_back({"shift", false, VK_LSHIFT});
-                if (held(VK_RSHIFT)) shifts.push_back({"shift_r", false, VK_RSHIFT});
+        // L-602: macOS's input source is Unicode Hex Input (U.S. keys, plus Option + 4 hex digits
+        // for any character). A character the Windows layout types goes as text: AltGr
+        // characters (only while Right Alt sends Option), and the plain keys of the layout
+        // whose character is not their U.S. one, unless Ctrl, Windows or Left Alt is held for
+        // a shortcut. Dead keys wait for the next key and combine with it as Windows does.
+        const bool altgr = keyboard_target(map, 5) == MacKey::Option && held(VK_RMENU);
+        bool shortcut_mod = false;
+        for (uint32_t k : {VK_LCONTROL, VK_RCONTROL, VK_LWIN, VK_RWIN, VK_LMENU, VK_RMENU})
+            if (held(k)) shortcut_mod = true;
+        const bool layout_key = vk == VK_SPACE || (vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z') ||
+                                (vk >= VK_OEM_1 && vk <= VK_OEM_3) || (vk >= VK_OEM_4 && vk <= VK_OEM_8) || vk == VK_OEM_102;
+        const bool texty = down && vk < 256 && ch >= 0x20 && ch != 0x7f && (altgr || (!shortcut_mod && layout_key));
+        if (down && dead_ && !texty && !modifier_vk(vk)) dead_ = 0;   // a key without text drops the dead key
+        if (texty) {
+            std::wstring text;
+            if (dead_) {
+                const wchar_t c = dead ? 0 : compose_dead(dead_, ch);
+                text = c ? std::wstring(1, c) : std::wstring{dead_, ch};
+                dead_ = 0;
+            } else if (dead) {
+                dead_ = ch;
+                text_[vk] = true;
+                return {};
+            } else {
+                text.assign(1, ch);
             }
-            std::vector<QKey> out{{"alt_r", false, VK_RMENU}};
-            out.insert(out.end(), shifts.begin(), shifts.end());
-            out.push_back({t.qcode, true, vk});
-            out.push_back({t.qcode, false, vk});
-            for (auto it = shifts.rbegin(); it != shifts.rend(); ++it) out.push_back({it->qcode, !it->down, it->vk});
-            out.push_back({"alt_r", true, VK_RMENU});
-            return out;
+            if (altgr || text.size() > 1 || !same_as_us_key(vk, text[0], held(VK_LSHIFT) || held(VK_RSHIFT))) {
+                text_[vk] = true;
+                return type_text(text, vk, altgr, held);
+            }
         }
         const std::string q = map_vk_to_qcode(map, vk);
         if (q.empty()) return {};
@@ -270,22 +307,76 @@ public:
         return out;
     }
     // Every key went up (focus lost): nothing is translated any more.
-    void reset() { translated_.reset(); text_.reset(); }
+    void reset() { translated_.reset(); text_.reset(); dead_ = 0; }
 
 private:
+    static bool modifier_vk(uint32_t vk) {
+        switch (vk) {
+            case VK_SHIFT: case VK_LSHIFT: case VK_RSHIFT: case VK_CONTROL: case VK_LCONTROL: case VK_RCONTROL:
+            case VK_MENU: case VK_LMENU: case VK_RMENU: case VK_LWIN: case VK_RWIN: case VK_CAPITAL: return true;
+            default: return false;
+        }
+    }
+    // The key's own U.S. character is c (letters in either case: macOS's Caps Lock and Shift decide).
+    static bool same_as_us_key(uint32_t vk, wchar_t c, bool shift) {
+        wsm::core::QmpKeySpec t{};
+        if (c >= 0x80 || !wsm::core::ascii_to_qmp_key(static_cast<char>(c), t) || vk_to_qcode(vk) != t.qcode) return false;
+        return (vk >= 'A' && vk <= 'Z') || t.shift == shift;
+    }
+    // Text as macOS keys: ASCII as its U.S. key (Shift as it needs), anything else as Option + its
+    // 4 hex digits. Shift keys and AltGr's Right Option are let go around it and pressed again.
+    static std::vector<QKey> type_text(const std::wstring& text, uint32_t vk, bool altgr,
+                                       const std::function<bool(uint32_t)>& held) {
+        std::vector<QKey> out;
+        if (altgr) out.push_back({"alt_r", false, VK_RMENU});
+        const bool lshift = held(VK_LSHIFT), rshift = held(VK_RSHIFT);
+        for (wchar_t c : text) {
+            wsm::core::QmpKeySpec t{};
+            const bool ascii = c < 0x80 && wsm::core::ascii_to_qmp_key(static_cast<char>(c), t);
+            std::vector<QKey> shifts;   // changed around this character, as pressed
+            if (ascii && t.shift && !lshift && !rshift) shifts.push_back({"shift", true, VK_LSHIFT});
+            if (!ascii || !t.shift) {
+                if (lshift) shifts.push_back({"shift", false, VK_LSHIFT});
+                if (rshift) shifts.push_back({"shift_r", false, VK_RSHIFT});
+            }
+            out.insert(out.end(), shifts.begin(), shifts.end());
+            if (ascii) {
+                out.push_back({t.qcode, true, vk});
+                out.push_back({t.qcode, false, vk});
+            } else {
+                static const char* hex = "0123456789abcdef";
+                out.push_back({"alt", true, vk});
+                for (int i = 12; i >= 0; i -= 4) {
+                    const std::string d(1, hex[(c >> i) & 0xf]);
+                    out.push_back({d, true, vk});
+                    out.push_back({d, false, vk});
+                }
+                out.push_back({"alt", false, vk});
+            }
+            for (auto it = shifts.rbegin(); it != shifts.rend(); ++it) out.push_back({it->qcode, !it->down, it->vk});
+        }
+        if (altgr) out.push_back({"alt_r", true, VK_RMENU});
+        return out;
+    }
+
     std::bitset<256> translated_;
-    std::bitset<256> text_;   // pressed keys sent as an AltGr character: their release sends nothing
+    std::bitset<256> text_;   // pressed keys sent as text: their repeats and release send nothing
+    wchar_t dead_ = 0;        // a dead key's character waiting for the next key
 };
 
-// The character hkl's layout types for vk with AltGr (Ctrl+Alt) and shift; 0 for none, a dead
-// key or more than one character. Leaves the layout's dead-key state alone (flag 4, Windows 10 1607+).
-inline wchar_t altgr_char(uint32_t vk, bool shift, HKL hkl) {
+// The character hkl's layout types for vk with shift, AltGr (Ctrl+Alt) and Caps Lock as given;
+// 0 for none or more than one character. dead: it is a dead key (its own character is returned).
+// Leaves the layout's dead-key state alone (flag 4, Windows 10 1607+).
+inline wchar_t layout_char(uint32_t vk, bool shift, bool altgr, bool caps, HKL hkl, bool& dead) {
     BYTE state[256] = {};
-    state[VK_CONTROL] = state[VK_LCONTROL] = state[VK_MENU] = state[VK_RMENU] = 0x80;
+    if (altgr) state[VK_CONTROL] = state[VK_LCONTROL] = state[VK_MENU] = state[VK_RMENU] = 0x80;
     if (shift) state[VK_SHIFT] = state[VK_LSHIFT] = 0x80;
+    if (caps) state[VK_CAPITAL] = 0x01;
     wchar_t buf[4] = {};
     const UINT sc = MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC, hkl);
-    return ToUnicodeEx(vk, sc, state, buf, 4, 4, hkl) == 1 ? buf[0] : 0;
+    const int n = ToUnicodeEx(vk, sc, state, buf, 4, 4, hkl);
+    dead = n < 0;
+    return n == 1 || n < 0 ? buf[0] : 0;
 }
 
 }
