@@ -193,6 +193,7 @@ jobs:
           $v = $env:HERMIT_VERSION
           $notes = "Draft built by the release workflow from $env:GITHUB_SHA. Review the assets, docs/LEGAL.md sign-off and THIRD_PARTY_NOTICES.md before publishing. Hermit-$v-gpl-sources.zip is the corresponding source for the GPL/LGPL runtime components; see its SOURCES.txt."
           $assets = "dist\Hermit-$v-win64.zip", "dist\Hermit-Setup-$v.exe", "dist\Hermit-$v-gpl-sources.zip", "dist\SHA256SUMS-$v.txt"
-          $pre = if ($v -match '-') { @('--prerelease') } else { @() }
+          # @(...) keeps an array: a bare string splats one character per argument (run 49068439164).
+          $pre = @(if ($v -match '-') { '--prerelease' })
           gh release create "v$v" @assets --draft @pre --target $env:GITHUB_SHA --title "Hermit $v" --notes $notes
           if ($LASTEXITCODE -ne 0) { throw "gh release create failed ($LASTEXITCODE)" }

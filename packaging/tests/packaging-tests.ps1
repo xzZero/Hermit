@@ -226,6 +226,8 @@ try {
     # Release run 49064601739: without the label a -suffix version's hmt.exe says 0.3.0 and verify-release fails.
     $yml = Get-Content -LiteralPath (Join-Path (Split-Path -Parent $packaging) '.github\workflows\release.yml') -Raw
     Check 'release.yml configures with -DWSM_VERSION_LABEL=$env:HERMIT_VERSION' ($yml -match '(?m)^\s+run: cmake -S \. -B build/release [^\r\n]*"-DWSM_VERSION_LABEL=\$env:HERMIT_VERSION"')
+    # Run 49068439164: '$pre = if (...) { @(''--prerelease'') }' is a string, and @pre splat it per character.
+    Check 'release.yml passes --prerelease as one argument' ($yml.Contains("`$pre = @(if (`$v -match '-') { '--prerelease' })"))
     Check 'release-local.ps1 checks $v before it configures' ($rl.IndexOf('$v -ne $cmake -and') -ge 0 -and $rl.IndexOf('$v -ne $cmake -and') -lt $rl.IndexOf("Step 'Configure'"))
 
     # release-local.ps1's QEMU source (owner 2026-12-10): the manifest's provenance picks exactly one.

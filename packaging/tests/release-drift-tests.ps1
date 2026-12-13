@@ -64,7 +64,7 @@ $map = @(
        Why = 'also copies the four assets to assets\' }
     @{ Name = 'Verify release assets'; Sha = '906870e4efee78d8'; Both = @('verify-release.ps1', '-Dir', '-Tag')
        Why = 'the assets folder in the output folder' }
-    @{ Name = 'Create draft release'; Sha = 'cc22bc0060de8f26'
+    @{ Name = 'Create draft release'; Sha = 'e37d179f8c4b1652'
        Both = @('gh release create', '--draft', '--prerelease', '--target', '--title', 'Hermit-$v-gpl-sources.zip is the corresponding source')
        Why = 'prints the command; never uploads' }
 )
