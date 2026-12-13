@@ -1,5 +1,5 @@
 {
-  "comment": "The approved patched QEMU build (P3 M3.6-F ship gate). build-release.ps1 refuses any other qemu-system-x86_64.exe. Runner pin (Hermit 0.3.0): stripped_sha256 is the stripped qemu-system-x86_64.exe of two bit-identical qemu-build.yml runs on xzZero/Hermit main d45b63c (source_runs 49053726731, 49054384725), built with every patch in \"patches\", including the WHPX reset-state (L-224) and UsbDk (L-1104) patches, recorded in runner_pin. files pins every other file build-release.ps1 stages from that build (after its exclusions), checked by qemu-gate.ps1 -QemuDir before llvm-strip; qemu-img.exe and reims-vgpu-compile.exe are pinned as built, before that strip (security review L1). Replaced the local pin 2215cb10 (two builds on the maintainer's PC with a toolchain outside scripts/msys2-clang64.lock), which a runner build cannot match. 0.3.1: qemu-usbdk-backend.patch changed in one comment line only (neutral wording); two qemu-build.yml runs at 6eaec79 with it (source_runs 49061783750, 49061786783) built every file bit-identical to the pin, so runner_pin.patches and runner_pin.commit name that build. 0.3.1 (L-601): qemu-hid-fkeys.patch corrects 13 entries of usb-kbd's key table; two qemu-build.yml runs at c13b7b7 with every patch (source_runs 49078268412, 49078278558) built bit-identical artifacts in which only qemu-system-x86_64.exe changed (stripped c445ac57, the files list and files_sha256 unchanged), so stripped_sha256, runner_pin.patches and runner_pin.commit name that build.",
+  "comment": "The approved patched QEMU build (P3 M3.6-F ship gate). build-release.ps1 refuses any other qemu-system-x86_64.exe. Runner pin (Hermit 0.3.0): stripped_sha256 is the stripped qemu-system-x86_64.exe of two bit-identical qemu-build.yml runs on xzZero/Hermit main d45b63c (source_runs 49053726731, 49054384725), built with every patch in \"patches\", including the WHPX reset-state (L-224) and UsbDk (L-1104) patches, recorded in runner_pin. files pins every other file build-release.ps1 stages from that build (after its exclusions), checked by qemu-gate.ps1 -QemuDir before llvm-strip; qemu-img.exe and reims-vgpu-compile.exe are pinned as built, before that strip (security review L1). Replaced the local pin 2215cb10 (two builds on the maintainer's PC with a toolchain outside scripts/msys2-clang64.lock), which a runner build cannot match. 0.3.1: qemu-usbdk-backend.patch changed in one comment line only (neutral wording); two qemu-build.yml runs at 6eaec79 with it (source_runs 49061783750, 49061786783) built every file bit-identical to the pin, so runner_pin.patches and runner_pin.commit name that build. 0.3.1 (L-601): qemu-hid-fkeys.patch corrects 13 entries of usb-kbd's key table; two qemu-build.yml runs at c13b7b7 with every patch (source_runs 49078268412, 49078278558) built bit-identical artifacts in which only qemu-system-x86_64.exe changed (stripped c445ac57, the files list and files_sha256 unchanged), so stripped_sha256, runner_pin.patches and runner_pin.commit name that build. 0.3.4: qemu-hid-consumer-volume.patch gives usb-kbd a Consumer Control interface (Volume Up/Down); two qemu-build.yml runs at 4f63426 with every patch (source_runs 49086942197, 49086944285) built bit-identical artifacts in which only qemu-system-x86_64.exe changed (stripped 16ee9f4a, the files list and files_sha256 unchanged). qemu-hid-held-keys.patch then stops usb-kbd queueing a second down of a held key (a Cmd+R hold through boot dropped its own release); two qemu-build.yml runs at 91f537a (source_runs 49114853313, 49114856220) built bit-identical artifacts in which only qemu-system-x86_64.exe changed (stripped f1766b2e, the files list and files_sha256 unchanged), so stripped_sha256, runner_pin.patches and runner_pin.commit name that build.",
   "provenance": "runner",
   "source_runs": [
     "49053726731",
@@ -7,11 +7,15 @@
     "49061783750",
     "49061786783",
     "49078268412",
-    "49078278558"
+    "49078278558",
+    "49086942197",
+    "49086944285",
+    "49114853313",
+    "49114856220"
   ],
   "runner_pin": {
     "comment": "Two qemu-build.yml runs on windows-2022, same commit, scripts/msys2-clang64.lock toolchain, Rust and SOURCE_DATE_EPOCH from scripts/reims-pins.env: artifacts bit-identical (SHA256SUMS and every file). files_sha256 covers the 174 files of 'files' in qemu-gate.ps1's local-pin list format.",
-    "commit": "c13b7b71e215953d57402ee3c7ad860ec0687ab7",
+    "commit": "91f537a0f938899580f21500bd1e927ed8d32134",
     "files_sha256": "db14106c39b3dc4e3f722690b780a6a6e58175c74628b3684db5637a5ac861cd",
     "patches": [
       {
@@ -55,6 +59,14 @@
         "sha256": "13767ace6eaec1cdaf9263802954ff6ee0ecc3ccc1befc8bc9f72fdc8f9ff125"
       },
       {
+        "name": "qemu-hid-consumer-volume.patch",
+        "sha256": "0b63c78feb532c75f975fee2027830b38c7aacfaab4696a1f2023b6eac051cfc"
+      },
+      {
+        "name": "qemu-hid-held-keys.patch",
+        "sha256": "c75fc4f9655a125c3a43099a23b81827824964b4ee44471e070dbe28163b6e5f"
+      },
+      {
         "name": "metal2vulkan-vk-incomplete.patch",
         "sha256": "959a7fc841b998cee5e50327e6a7f211163d2c743ca0bdeb123b40fc0b0d2505"
       },
@@ -84,12 +96,14 @@
     "qemu-display-latency.patch",
     "qemu-usb-kbd-1ms.patch",
     "qemu-hid-fkeys.patch",
+    "qemu-hid-consumer-volume.patch",
+    "qemu-hid-held-keys.patch",
     "metal2vulkan-vk-incomplete.patch",
     "metal2vulkan-pascal.patch",
     "reims-vgpu-use-patched-metal2vulkan.patch"
   ],
   "required_patch": "metal2vulkan-pascal.patch",
-  "stripped_sha256": "c445ac571cfd4e067a8dbd50bae7cb5adc9b8664e8cc5520fa19a995d196b28e",
+  "stripped_sha256": "f1766b2e3b19f7bafaaf0f56a24ec8d03f4f6023c8bbc2a5dcab4d6cefeb6eec",
   "files": {
     "bin/libLerc.dll": "0ffdbccb42c93ba25ef7a79ae3d8f395635bdc6ebf05d0cf62bdd85b1863147b",
     "bin/libatk-1.0-0.dll": "daca4346381da0adcbf988ecf7863b3f363d8a118cecf9c35ecbf4e53d85537c",

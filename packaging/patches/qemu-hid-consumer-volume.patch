@@ -1,0 +1,279 @@
+--- a/hw/input/hid.c
++++ b/hw/input/hid.c
+@@ -233,6 +233,23 @@ static void hid_keyboard_event(DeviceState *dev, QemuConsole *src,
+     int scancodes[3], i, count;
+     int slot;
+ 
++    if (hs->consumer_on) {
++        int qcode = qemu_input_linux_to_qcode(evt->key.key);
++        uint8_t bit = qcode == Q_KEY_CODE_VOLUMEUP ? 0x01 :
++                      qcode == Q_KEY_CODE_VOLUMEDOWN ? 0x02 : 0;
++
++        if (bit) {
++            uint8_t keys = evt->key.down ? hs->consumer | bit
++                                         : hs->consumer & ~bit;
++            if (keys != hs->consumer) {
++                hs->consumer = keys;
++                hs->consumer_pending = true;
++                hs->event(hs);
++            }
++            return;
++        }
++    }
++
+     count = qemu_input_linux_to_scancode(evt->key.key, evt->key.down,
+                                          scancodes);
+     if (hs->n + count > QUEUE_LENGTH) {
+@@ -490,6 +507,8 @@ void hid_reset(HIDState *hs)
+         memset(hs->kbd.key, 0, sizeof(hs->kbd.key));
+         hs->kbd.keys = 0;
+         hs->kbd.modifiers = 0;
++        hs->consumer = 0;
++        hs->consumer_pending = false;
+         break;
+     case HID_MOUSE:
+     case HID_TABLET:
+--- a/hw/usb/dev-hid.c
++++ b/hw/usb/dev-hid.c
+@@ -39,6 +39,7 @@
+ struct USBHIDState {
+     USBDevice dev;
+     USBEndpoint *intr;
++    USBEndpoint *consumer_ep; /* Hermit: usb-kbd interface 1, else NULL */
+     HIDState hid;
+     uint32_t usb_version;
+     char *display;
+@@ -198,7 +199,48 @@ static const USBDescIface desc_iface_tablet2 = {
+     },
+ };
+ 
+-static const USBDescIface desc_iface_keyboard = {
++/*
++ * Hermit: usb-kbd's interface 1, a Consumer Control report (1 byte: bit 0
++ * Volume Increment, bit 1 Volume Decrement). macOS ignores the keyboard
++ * page's Volume Up/Down (0x80/0x81) and honours these, as from a real
++ * keyboard's media interface. Interface 0, the boot keyboard, keeps its
++ * descriptors and 8-byte reports unchanged, so firmware and macOS Recovery
++ * see the same keyboard as before.
++ */
++static const uint8_t qemu_consumer_hid_report_descriptor[] = {
++    0x05, 0x0c,		/* Usage Page (Consumer) */
++    0x09, 0x01,		/* Usage (Consumer Control) */
++    0xa1, 0x01,		/* Collection (Application) */
++    0x15, 0x00,		/*   Logical Minimum (0) */
++    0x25, 0x01,		/*   Logical Maximum (1) */
++    0x75, 0x01,		/*   Report Size (1) */
++    0x95, 0x02,		/*   Report Count (2) */
++    0x09, 0xe9,		/*   Usage (Volume Increment) */
++    0x09, 0xea,		/*   Usage (Volume Decrement) */
++    0x81, 0x02,		/*   Input (Data, Variable, Absolute) */
++    0x95, 0x06,		/*   Report Count (6) */
++    0x81, 0x01,		/*   Input (Constant) */
++    0xc0,		/* End Collection */
++};
++
++/* Not const: USBDescIface.descs is a plain pointer. */
++static USBDescOther desc_consumer_hid[] = {
++    {
++        /* HID descriptor */
++        .data = (uint8_t[]) {
++            0x09,          /*  u8  bLength */
++            USB_DT_HID,    /*  u8  bDescriptorType */
++            0x11, 0x01,    /*  u16 HID_class */
++            0x00,          /*  u8  country_code */
++            0x01,          /*  u8  num_descriptors */
++            USB_DT_REPORT, /*  u8  type: Report */
++            sizeof(qemu_consumer_hid_report_descriptor), 0, /*  u16 len */
++        },
++    },
++};
++
++static const USBDescIface desc_iface_keyboard[] = {
++  {
+     .bInterfaceNumber              = 0,
+     .bNumEndpoints                 = 1,
+     .bInterfaceClass               = USB_CLASS_HID,
+@@ -227,9 +269,26 @@ static const USBDescIface desc_iface_keyboard = {
+             .bInterval             = 0x0a,
+         },
+     },
++  },
++  {
++    .bInterfaceNumber              = 1,
++    .bNumEndpoints                 = 1,
++    .bInterfaceClass               = USB_CLASS_HID,
++    .ndesc                         = 1,
++    .descs                         = desc_consumer_hid,
++    .eps = (USBDescEndpoint[]) {
++        {
++            .bEndpointAddress      = USB_DIR_IN | 0x02,
++            .bmAttributes          = USB_ENDPOINT_XFER_INT,
++            .wMaxPacketSize        = 1,
++            .bInterval             = 0x0a,
++        },
++    },
++  },
+ };
+ 
+-static const USBDescIface desc_iface_keyboard2 = {
++static const USBDescIface desc_iface_keyboard2[] = {
++  {
+     .bInterfaceNumber              = 0,
+     .bNumEndpoints                 = 1,
+     .bInterfaceClass               = USB_CLASS_HID,
+@@ -263,6 +322,22 @@ static const USBDescIface desc_iface_keyboard2 = {
+             .bInterval             = 4, /* 2 ^ (4-1) * 125 usecs = 1 ms */
+         },
+     },
++  },
++  {
++    .bInterfaceNumber              = 1,
++    .bNumEndpoints                 = 1,
++    .bInterfaceClass               = USB_CLASS_HID,
++    .ndesc                         = 1,
++    .descs                         = desc_consumer_hid,
++    .eps = (USBDescEndpoint[]) {
++        {
++            .bEndpointAddress      = USB_DIR_IN | 0x02,
++            .bmAttributes          = USB_ENDPOINT_XFER_INT,
++            .wMaxPacketSize        = 1,
++            .bInterval             = 4, /* 2 ^ (4-1) * 125 usecs = 1 ms */
++        },
++    },
++  },
+ };
+ 
+ static const USBDescDevice desc_device_mouse = {
+@@ -339,13 +414,13 @@ static const USBDescDevice desc_device_keyboard = {
+     .bNumConfigurations            = 1,
+     .confs = (USBDescConfig[]) {
+         {
+-            .bNumInterfaces        = 1,
++            .bNumInterfaces        = 2,
+             .bConfigurationValue   = 1,
+             .iConfiguration        = STR_CONFIG_KEYBOARD,
+             .bmAttributes          = USB_CFG_ATT_ONE | USB_CFG_ATT_WAKEUP,
+             .bMaxPower             = 50,
+-            .nif = 1,
+-            .ifs = &desc_iface_keyboard,
++            .nif = 2,
++            .ifs = desc_iface_keyboard,
+         },
+     },
+ };
+@@ -356,13 +431,13 @@ static const USBDescDevice desc_device_keyboard2 = {
+     .bNumConfigurations            = 1,
+     .confs = (USBDescConfig[]) {
+         {
+-            .bNumInterfaces        = 1,
++            .bNumInterfaces        = 2,
+             .bConfigurationValue   = 1,
+             .iConfiguration        = STR_CONFIG_KEYBOARD,
+             .bmAttributes          = USB_CFG_ATT_ONE | USB_CFG_ATT_WAKEUP,
+             .bMaxPower             = 50,
+-            .nif = 1,
+-            .ifs = &desc_iface_keyboard2,
++            .nif = 2,
++            .ifs = desc_iface_keyboard2,
+         },
+     },
+ };
+@@ -568,6 +643,9 @@ static void usb_hid_changed(HIDState *hs)
+     USBHIDState *us = container_of(hs, USBHIDState, hid);
+ 
+     usb_wakeup(us->intr, 0);
++    if (hs->consumer_pending) {
++        usb_wakeup(us->consumer_ep, 0);
++    }
+ }
+ 
+ static void usb_hid_handle_reset(USBDevice *dev)
+@@ -577,6 +655,34 @@ static void usb_hid_handle_reset(USBDevice *dev)
+     hid_reset(&us->hid);
+ }
+ 
++/* Hermit: HID class requests to usb-kbd's interface 1 (Consumer Control). */
++static void usb_hid_consumer_control(HIDState *hs, USBPacket *p, int request,
++                                     int value, uint8_t *data)
++{
++    switch (request) {
++    case InterfaceRequest | USB_REQ_GET_DESCRIPTOR:
++        if ((value >> 8) != 0x22) {
++            break;
++        }
++        memcpy(data, qemu_consumer_hid_report_descriptor,
++               sizeof(qemu_consumer_hid_report_descriptor));
++        p->actual_length = sizeof(qemu_consumer_hid_report_descriptor);
++        return;
++    case HID_GET_REPORT:
++        data[0] = hs->consumer;
++        p->actual_length = 1;
++        return;
++    case HID_GET_IDLE:
++        data[0] = 0;
++        p->actual_length = 1;
++        return;
++    case HID_SET_IDLE:
++        /* Accepted, not implemented: a report is sent only on a change. */
++        return;
++    }
++    p->status = USB_RET_STALL;
++}
++
+ static void usb_hid_handle_control(USBDevice *dev, USBPacket *p,
+                int request, int value, int index, int length, uint8_t *data)
+ {
+@@ -589,6 +695,11 @@ static void usb_hid_handle_control(USBDevice *dev, USBPacket *p,
+         return;
+     }
+ 
++    if (us->consumer_ep && index == 1) {
++        usb_hid_consumer_control(hs, p, request, value, data);
++        return;
++    }
++
+     switch (request) {
+         /* hid specific requests */
+     case InterfaceRequest | USB_REQ_GET_DESCRIPTOR:
+@@ -681,6 +792,13 @@ static void usb_hid_handle_data(USBDevice *dev, USBPacket *p)
+                 len = hid_keyboard_poll(hs, buf, p->iov.size);
+             }
+             usb_packet_copy(p, buf, len);
++        } else if (p->ep->nr == 2 && us->consumer_ep) {
++            if (!hs->consumer_pending) {
++                p->status = USB_RET_NAK;
++                return;
++            }
++            hs->consumer_pending = false;
++            usb_packet_copy(p, &hs->consumer, 1);
+         } else {
+             goto fail;
+         }
+@@ -725,6 +843,10 @@ static void usb_hid_initfn(USBDevice *dev, int kind,
+     usb_desc_init(dev);
+     us->intr = usb_ep_get(dev, USB_TOKEN_IN, 1);
+     hid_init(&us->hid, kind, usb_hid_changed);
++    if (kind == HID_KEYBOARD) {
++        us->consumer_ep = usb_ep_get(dev, USB_TOKEN_IN, 2);
++        us->hid.consumer_on = true;
++    }
+     if (us->display && us->hid.s) {
+         qemu_input_handler_bind(us->hid.s, us->display, us->head, NULL);
+     }
+--- a/include/hw/input/hid.h
++++ b/include/hw/input/hid.h
+@@ -46,6 +46,14 @@ struct HIDState {
+     QEMUTimer *idle_timer;
+     HIDEventFunc event;
+     QemuInputHandlerState *s;
++    /*
++     * Hermit: usb-kbd's Consumer Control interface. When consumer_on, qcodes
++     * volumeup/volumedown set bits 0/1 of consumer instead of entering the
++     * boot keyboard's queue. Not migrated: a held volume key is lost.
++     */
++    bool consumer_on;
++    bool consumer_pending;
++    uint8_t consumer;
+ };
+ 
+ void hid_init(HIDState *hs, int kind, HIDEventFunc event);

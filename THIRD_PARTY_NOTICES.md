@@ -31,9 +31,10 @@ Exception: the packaged QEMU is no longer WSM 0.2.6's. It is built from these
 sources with `metal2vulkan-pascal.patch` added (P3 M3.6-F, required in every
 release) and pinned in packaging/qemu-manifest.json. Since 0.1.0-beta.1 it also has
 `qemu-whpx-win10-reset-state.patch` (L-224) and `qemu-usbdk-backend.patch` (L-1104), since
-0.3.1 `qemu-hid-fkeys.patch` (L-601), and since 0.3.0 it is a runner pin
-(`"provenance": "runner"`): two bit-identical `qemu-build.yml` runs on GitHub's runner,
-stripped `qemu-system-x86_64.exe` SHA-256 `c445ac57...`.
+0.3.1 `qemu-hid-fkeys.patch` (L-601), since 0.3.4 `qemu-hid-consumer-volume.patch` and
+`qemu-hid-held-keys.patch`, and since 0.3.0 it is a runner pin (`"provenance": "runner"`): two
+bit-identical `qemu-build.yml` runs on GitHub's runner, stripped `qemu-system-x86_64.exe` SHA-256
+`f1766b2e...`.
 Since 0.3.2 `reims-ctl.exe` and `reims-util.exe` are not WSM 0.2.6's either: the same runner
 builds them from these sources, pinned by SHA-256 in `release.yml` (L-810).
 maclator and rebar are not listed: WSM 0.2.6 ships their MIT texts, but no Hermit
