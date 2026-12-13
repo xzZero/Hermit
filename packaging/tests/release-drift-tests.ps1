@@ -17,7 +17,7 @@ if (-not $Script) { $Script = Join-Path $repo 'packaging\release-local.ps1' }
 # Both: text that must appear in the yml step and in the local step (pinned inputs, script names,
 # arguments, the asset list, the version rule). Why: how the local step differs.
 $map = @(
-    @{ Name = 'Check out source'; Sha = '0c1d5ca1976efcde'; Both = @()
+    @{ Name = 'Check out source'; Sha = '174c502be386f008'; Both = @()
        Why = 'git archive of -Commit into the output folder, not actions/checkout' }
     @{ Name = 'Resolve version'; Sha = '790bc32c38df7916'
        Both = @("'project\(Hermit VERSION ([0-9.]+)'", "-notmatch '^[0-9A-Za-z][0-9A-Za-z._-]*$'", '$v -ne $cmake -and -not $v.StartsWith("$cmake-")')
@@ -64,7 +64,7 @@ $map = @(
        Why = 'also copies the four assets to assets\' }
     @{ Name = 'Verify release assets'; Sha = '906870e4efee78d8'; Both = @('verify-release.ps1', '-Dir', '-Tag')
        Why = 'the assets folder in the output folder' }
-    @{ Name = 'Create draft release'; Sha = 'cc22bc0060de8f26'
+    @{ Name = 'Create draft release'; Sha = 'e37d179f8c4b1652'
        Both = @('gh release create', '--draft', '--prerelease', '--target', '--title', 'Hermit-$v-gpl-sources.zip is the corresponding source')
        Why = 'prints the command; never uploads' }
 )
