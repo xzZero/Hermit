@@ -15,7 +15,7 @@
 #   - Tests: the full ctest suite (owner policy: ctest 100 %), not release.yml's -R subset.
 #   - QEMU: not a rebuild. qemu-manifest.json's provenance picks exactly one source (owner
 #     2026-12-10): a runner pin takes -QemuArtifact, the runner artifact backed up in
-#     H:\Hermit-artifacts\<run id>\ (the run one of source_runs; its SHA256SUMS is checked); a local
+#     <artifacts>\<run id>\ (the run one of source_runs; its SHA256SUMS is checked); a local
 #     pin takes -QemuDir, the staged local build. The other parameter is refused.
 #   - reims-ctl and reims-util: not a rebuild either; -ReimsTools, the reims-tools artifact of a
 #     qemu-build.yml run (L-810), backed up like the QEMU artifact. The GPU option ROM and kexts:
@@ -31,7 +31,7 @@
 # -DryRun runs every check (export, version, WebView2, configure, build, ctest, QEMU, reims, Inno
 # Setup) and stops before packaging. Builds run at below-normal priority.
 # Run it from cmd or Windows PowerShell 5.1, not pwsh (release.yml's PSModulePath note):
-#   powershell -NoProfile -ExecutionPolicy Bypass -File packaging\release-local.ps1 -Version 0.1.0-alpha.2 -OutDir H:\Hermit-release\0.1.0-alpha.2-build -QemuArtifact H:\Hermit-artifacts\48134125829\qemu-reims-b9d03e5ea13c40da89cf3070835a544d74c55877 -ReimsTools H:\Hermit-artifacts\48134125829\reims-tools-b9d03e5ea13c40da89cf3070835a544d74c55877 -InnoInstaller <downloaded innosetup-6.7.1.exe> -GplCache <GPL source cache folder> > H:\Hermit-release\0.1.0-alpha.2-build.log 2>&1
+#   powershell -NoProfile -ExecutionPolicy Bypass -File packaging\release-local.ps1 -Version 0.1.0-alpha.2 -OutDir <new folder> -QemuArtifact <artifacts>\<run id>\qemu-reims-<rev> -ReimsTools <artifacts>\<run id>\reims-tools-<rev> -ReimsSource <WSM 0.2.6 copy> -InnoInstaller <downloaded innosetup-6.7.1.exe> -InnoDir <Inno Setup folder> -Strip <llvm-strip.exe> -Bash <Git bash.exe> -GplCache <GPL source cache folder> > <new folder>.log 2>&1
 # With a local pin, -QemuDir <staged local QEMU folder> instead of -QemuArtifact.
 param(
     [Parameter(Mandatory = $true)][string]$Version,
@@ -40,11 +40,11 @@ param(
     [string]$QemuArtifact,
     [string]$QemuDir,
     [string]$ReimsTools,
-    [string]$ReimsSource = 'H:\software\WSM',
-    [string]$InnoDir = 'H:\Tools\InnoSetup6.7.1',
+    [string]$ReimsSource,
+    [string]$InnoDir,
     [string]$InnoInstaller,
-    [string]$Strip = 'H:\Tools\msys64\clang64\bin\llvm-strip.exe',
-    [string]$Bash = 'F:\Program Files\Git\bin\bash.exe',
+    [string]$Strip,
+    [string]$Bash,
     [string]$GplCache,
     [int]$Jobs = [Math]::Max(1, [int]([Environment]::ProcessorCount / 2)),
     [switch]$DryRun
@@ -58,6 +58,10 @@ $ProgressPreference = 'SilentlyContinue'
 if (-not $InnoInstaller) { throw '-InnoInstaller is required: the downloaded Inno Setup installer (INNO_SETUP_URL below), checked against its pinned SHA-256' }
 if (-not (Test-Path -LiteralPath $InnoInstaller -PathType Leaf)) { throw "-InnoInstaller $InnoInstaller does not exist" }
 if (-not $GplCache) { throw '-GplCache is required: a folder outside every checkout that keeps the downloaded GPL source archives between releases' }
+if (-not $ReimsSource) { throw '-ReimsSource is required: the read-only copy of the installed WSM 0.2.6 that holds the GPU option ROM and kexts' }
+if (-not $InnoDir) { throw '-InnoDir is required: the per-user Inno Setup 6.7.1 folder installed from -InnoInstaller' }
+if (-not $Strip) { throw '-Strip is required: llvm-strip.exe' }
+if (-not $Bash) { throw '-Bash is required: Git for Windows bash.exe, for the bash tests' }
 
 # Pinned inputs. release-drift-tests.ps1 checks the first two against release.yml's env.
 # INNO_SETUP_URL: where -InnoInstaller came from.

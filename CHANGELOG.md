@@ -1,8 +1,22 @@
 # Changelog
 
-## 0.3.2 (unreleased)
+## 0.3.3 (unreleased)
 
-User notes: [docs/release/0.3.2-notes.md](docs/release/0.3.2-notes.md).
+User notes: [docs/release/0.3.3-notes.md](docs/release/0.3.3-notes.md).
+
+### Fixes
+
+- `hmt.exe` embeds `hermit.manifest` (longPathAware, UTF-8 code page) like hermitd, HermitManager,
+  hermitlaunch and hermitdbg; it had no manifest. A ctest checks every Hermit exe for it.
+
+- Typing now reaches the Mac window that is in front on Windows when the app's windows are stacked
+  exactly on top of each other in macOS (for example Terminal restoring saved windows). Hermit
+  brings that window to the front with its helper `hmt-raise`, which needs a one-time
+  Accessibility permission in macOS; without it, Hermit raises the app as before and shows a
+  hint once. Switching quickly between two windows of the same app raises both.
+- Close works for a Mac window stacked exactly under another window of the same app (L-604).
+  Hermit closes that very window through its helper `hmt-raise`. Without the Accessibility
+  permission for `hmt-raise`, Hermit raises the app and clicks the red button as before.
 
 ### Security
 
@@ -28,26 +42,12 @@ User notes: [docs/release/0.3.2-notes.md](docs/release/0.3.2-notes.md).
 
 ### Build
 
-- `reims-ctl.exe` and `reims-util.exe` are built from their pinned sources on GitHub's runner,
-  bit-identical across two builds and pinned by SHA-256, instead of being copied from WSM 0.2.6
-  (L-810). `reims-ctl --version` now names the reims-vgpu commit it was built from, and Hermit
-  checks the whole line. The GPU option ROM and kexts are reims-vgpu's own prebuilt files at the
-  same commit (unchanged bytes). The release build no longer downloads anything from WSM.
+- `packaging\release-local.ps1`: `-ReimsSource`, `-InnoDir`, `-Strip` and `-Bash` have no
+  machine-specific default any more; each is required and checked before `-OutDir` is created.
 
-### Fixes
+## 0.3.2
 
-- Typing now reaches the Mac window that is in front on Windows when the app's windows are stacked
-  exactly on top of each other in macOS (for example Terminal restoring saved windows). Hermit
-  brings that window to the front with its helper `hmt-raise`, which needs a one-time
-  Accessibility permission in macOS; without it, Hermit raises the app as before and shows a
-  hint once. Switching quickly between two windows of the same app raises both.
-- Close works for a Mac window stacked exactly under another window of the same app (L-604).
-  Hermit closes that very window through its helper `hmt-raise`. Without the Accessibility
-  permission for `hmt-raise`, Hermit raises the app and clicks the red button as before.
-
-## 0.3.1
-
-User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
+User notes: [docs/release/0.3.2-notes.md](docs/release/0.3.2-notes.md).
 
 ### Features
 
@@ -63,6 +63,18 @@ User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
   job) from the release key built into Hermit, and the installer must match its checksum; else
   nothing runs and the download is deleted. The installer then runs interactively, started
   directly (no command shell). Silent automatic installs and the winget path are removed.
+
+### Build
+
+- `reims-ctl.exe` and `reims-util.exe` are built from their pinned sources on GitHub's runner,
+  bit-identical across two builds and pinned by SHA-256, instead of being copied from WSM 0.2.6
+  (L-810). `reims-ctl --version` now names the reims-vgpu commit it was built from, and Hermit
+  checks the whole line. The GPU option ROM and kexts are reims-vgpu's own prebuilt files at the
+  same commit (unchanged bytes). The release build no longer downloads anything from WSM.
+
+## 0.3.1
+
+User notes: [docs/release/0.3.1-notes.md](docs/release/0.3.1-notes.md).
 
 ### Build
 

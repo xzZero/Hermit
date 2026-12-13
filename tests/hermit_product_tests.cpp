@@ -25,7 +25,7 @@ int main() {
     CHECK(wsm::product::kApiPort == 17621);
     // The full release version (WSM_VERSION_LABEL, e.g. 0.1.0-beta.1), not only project(VERSION).
     CHECK(std::string(wsm::kWsmVersion) == WSM_TEST_VERSION_LABEL);
-    CHECK(std::string(wsm::kWsmVersion).rfind("0.3.1", 0) == 0);   // project(VERSION), the label's default
+    CHECK(std::string(wsm::kWsmVersion).rfind("0.3.2", 0) == 0);   // project(VERSION), the label's default
     // Updates come from Hermit's own releases only, pre-releases included (L-115).
     CHECK(std::string(wsm::product::kUpdateFeed) == "/repos/xzZero/Hermit/releases?per_page=30");
     CHECK(std::string(wsm::product::kReleaseDownloadPrefix) == "https://github.com/xzZero/Hermit/releases/download/");
