@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(Hermit VERSION 0.3.0 LANGUAGES C CXX)
+project(Hermit VERSION 0.3.2 LANGUAGES C CXX)
 
 # The full release version shown by hmt --version, hermitd, /api/health and the Manager, and the
 # ProductVersion text of hmt.exe. packaging\release-local.ps1 sets it to the tag version (e.g.
@@ -32,6 +32,47 @@ if(NOT _hermit_json_sha256 STREQUAL "aaf127c04cb31c406e5b04a63f1ae89369fccde6d8f
 endif()
 add_library(nlohmann_json INTERFACE)
 target_include_directories(nlohmann_json INTERFACE "${PROJECT_SOURCE_DIR}/vendor")
+
+# Vendored TweetNaCl 20140427 (public domain): the Ed25519 check of a release's signed
+# SHA256SUMS file before an update installs (L-115). Pinned like json.hpp.
+foreach(_f "tweetnacl.c=02e65bc3013ff2168983365e55906bc783c4c7e0a60d8100f17bb303a17175c4"
+           "tweetnacl.h=43f29ad721d9927b747b0100ab4160c119e7bb180c7c98a66e4bf79d31244287")
+    string(REPLACE "=" ";" _pair "${_f}")
+    list(GET _pair 0 _name)
+    list(GET _pair 1 _want)
+    file(SHA256 "${PROJECT_SOURCE_DIR}/vendor/tweetnacl/${_name}" _got)
+    if(NOT _got STREQUAL _want)
+        message(FATAL_ERROR "vendor/tweetnacl/${_name} hash mismatch")
+    endif()
+endforeach()
+add_library(tweetnacl STATIC vendor/tweetnacl/tweetnacl.c src/wsm-runtime/src/tweetnacl_randombytes.c)
+target_include_directories(tweetnacl PUBLIC "${PROJECT_SOURCE_DIR}/vendor/tweetnacl")
+target_link_libraries(tweetnacl PRIVATE bcrypt)
+if(MSVC)
+    set_source_files_properties(vendor/tweetnacl/tweetnacl.c PROPERTIES COMPILE_OPTIONS "/W0")
+endif()
+
+# The release signing public key hermitd checks update signatures with (L-115). Release builds
+# set HERMIT_REQUIRE_RELEASE_KEY=ON: a release without the key would refuse every update.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/packaging/release-signing-key.txt")
+file(STRINGS "${PROJECT_SOURCE_DIR}/packaging/release-signing-key.txt" _hermit_key REGEX "^[^#]")
+string(STRIP "${_hermit_key}" _hermit_key)
+if(_hermit_key STREQUAL "none")
+    set(HERMIT_RELEASE_KEY_HEX "")
+elseif(_hermit_key MATCHES "^[0-9a-f]+$")
+    string(LENGTH "${_hermit_key}" _hermit_key_len)
+    if(NOT _hermit_key_len EQUAL 64)
+        message(FATAL_ERROR "packaging/release-signing-key.txt: the key must be 64 lowercase hex digits")
+    endif()
+    set(HERMIT_RELEASE_KEY_HEX "${_hermit_key}")
+else()
+    message(FATAL_ERROR "packaging/release-signing-key.txt must hold 64 lowercase hex digits or 'none'")
+endif()
+option(HERMIT_REQUIRE_RELEASE_KEY "Fail the configure without a release signing key (release builds)" OFF)
+if(HERMIT_REQUIRE_RELEASE_KEY AND HERMIT_RELEASE_KEY_HEX STREQUAL "")
+    message(FATAL_ERROR "packaging/release-signing-key.txt holds no release signing key ('none'). "
+        "A release build needs it, or its hermitd refuses every update. Add the public key first.")
+endif()
 
 add_subdirectory(src/wsm-proto)
 add_subdirectory(src/wsm-core)

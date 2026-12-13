@@ -3,7 +3,8 @@
 #   qemu  QEMU 11.1.90 with reims-vgpu's reims-graphics-pci for Windows (WHPX), with exactly the
 #         patch set in packaging/patches/QEMU-SOURCES.txt (including metal2vulkan-pascal.patch,
 #         P3 M3.6, L-01), and a copy of qemu-system-x86_64.exe stripped as packaging strips it
-#   ctl   reims-ctl from the same reims-vgpu checkout, with reims-ctl-windows-arm64-tcg.patch
+#   ctl   reims-ctl from the same reims-vgpu checkout, with reims-ctl-windows-arm64-tcg.patch and
+#         reims-ctl-version-commit.patch (`reims-ctl --version` names REIMS_REV)
 #   util  reims-util at the REV reims-ctl names (crates/reims-ctl/src/reims_util.rs)
 # It follows reims-vgpu 3731afd's own Windows build (scripts/install-ctl.sh: `cargo xtask dist
 # --platform vulkan`, then QEMU's configure with the Windows options there) without that
@@ -56,8 +57,9 @@ QEMU_PATCHES=(qemu-whpx-win10-compat.patch qemu-whpx-win10-startup-ipis.patch
   qemu-usbdk-backend.patch qemu-vnc-60hz-refresh.patch
   qemu-display-latency.patch qemu-usb-kbd-1ms.patch qemu-hid-fkeys.patch)
 M2V_PATCHES=(metal2vulkan-vk-incomplete.patch metal2vulkan-pascal.patch)
-# The second touches only crates/reims-ctl; the library and QEMU do not build it.
-REIMS_PATCHES=(reims-vgpu-use-patched-metal2vulkan.patch reims-ctl-windows-arm64-tcg.patch)
+# All but the first touch only crates/reims-ctl; the library and QEMU do not build it.
+REIMS_PATCHES=(reims-vgpu-use-patched-metal2vulkan.patch reims-ctl-windows-arm64-tcg.patch
+  reims-ctl-version-commit.patch)
 
 # rustup's proxies (CARGO_HOME, given by the launcher) before anything else on PATH.
 [[ -n ${CARGO_HOME:-} ]] && PATH="$(cygpath -u "$CARGO_HOME")/bin:$PATH"
@@ -65,6 +67,8 @@ for tool in git cargo rustc clang x86_64-w64-mingw32-clang llvm-ar llvm-nm llvm-
   command -v "$tool" >/dev/null || die "missing $tool"
 done
 export RUSTUP_TOOLCHAIN="$RUST_TOOLCHAIN" RUSTC_BOOTSTRAP=1 CARGO_BUILD_JOBS="$JOBS"
+# reims-ctl-version-commit.patch builds it into `reims-ctl --version`.
+export REIMS_CTL_COMMIT="$REIMS_REV"
 rustc --print target-list | grep -qx "$GNULLVM" || die "rustc lacks $GNULLVM"
 rustc --version
 [[ $(rustc --version) == "rustc $RUST_TOOLCHAIN "* ]] || die "rustc is not $RUST_TOOLCHAIN"

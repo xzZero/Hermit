@@ -470,7 +470,7 @@ const PAGES = [
   { id: "ports", title: "Ports", words: "forwarded ports localhost listen server rules port forwarding tcp udp lan network devices", refresh: () => [refreshHermitConfig().then(refreshPorts), refreshRules()] },
   { id: "storage", title: "Storage", words: "storage location move drive disk size grow capacity free up space shared folders shares drives automount file access full disk", refresh: () => [refreshStorage(), refreshDisk(), refreshShareDrives(), refreshHermitConfig(), refreshFileAccess()] },
   { id: "resources", title: "Resources", words: "memory ram cpu cores processor gpu graphics", refresh: () => [refreshResources(), refreshGpu()] },
-  { id: "interop", title: "Interop", words: "command line interop windows apps code explorer path default user", refresh: () => [refreshHermitConfig()] },
+  { id: "interop", title: "Interop", words: "command line interop windows apps code explorer path default user sudo password root administrator", refresh: () => [refreshHermitConfig()] },
   { id: "devices", title: "Devices", words: "usb iphone ipad bluetooth serial esp32", refresh: () => [refreshUsbDevices()] },
   { id: "instances", title: "macOS instances", words: "instances default versions password account", refresh: () => [refreshInstances()] },
   { id: "developer", title: "Developer", words: "diagnostics diagnostic report logs repair hermitconfig warnings troubleshooting", refresh: () => [refreshHermitConfig()] },
@@ -914,7 +914,9 @@ $("disk-apply").onclick = async () => {
   refreshRuntime();
 };
 
-// ---------- WSM updates ----------
+// ---------- Hermit updates (L-115) ----------
+// hermitd checks GitHub once a day (or when asked); a newer version shows the banner. Nothing
+// installs without a click: the installer's checksum is verified, then it runs interactively.
 let updateState = null, updatePoll = null;
 async function refreshUpdate() {
   let u;
@@ -922,35 +924,53 @@ async function refreshUpdate() {
   updateState = u;
   $("update-current").textContent = u.current || "";
   $("about").textContent = u.current ? `Hermit ${u.current}` : "Hermit";
+  setSwitch($("update-auto"), u.auto_check !== false);
+  setSwitch($("update-pre"), u.prereleases !== false);
   const b = $("update-action"), note = $("update-note");
-  // This build never checks for updates (product kUpdaterEnabled); say so instead of offering it.
-  const off = /disabled/i.test(u.error || "");
-  b.hidden = off; $("update-auto-row").hidden = off;
-  setSwitch($("update-auto"), !!u.automatic);
   b.disabled = !!(u.checking || u.installing);
-  if (off) note.textContent = "Updates are turned off in this build. Install new versions by hand.";
-  else if (u.installing) { note.textContent = `Installing Hermit ${u.latest}… Hermit closes and opens again.`; b.textContent = "Updating"; }
-  else if (u.checking) { note.textContent = "Checking for updates…"; b.textContent = "Checking"; }
-  else if (u.available) { note.textContent = `Hermit ${u.latest} is available.` + (u.winget ? " It installs through winget." : ""); b.textContent = `Update to ${u.latest}`; }
-  else if (u.error) { note.textContent = u.error; b.textContent = "Check now"; }
-  else if (u.checked_at) { note.textContent = `Up to date. Last checked ${new Date(u.checked_at * 1000).toLocaleString()}.`; b.textContent = "Check now"; }
-  else { note.textContent = "Checks for updates once a day."; b.textContent = "Check now"; }
+  b.textContent = u.checking ? "Checking" : "Check for updates";
+  if (u.installing) note.textContent = `Installing Hermit ${u.latest}. Follow the installer; Hermit closes and opens again.`;
+  else if (u.checking) note.textContent = "Checking for updates…";
+  else if (u.available) note.textContent = `Hermit ${u.latest} is available.`;
+  else if (u.error) note.textContent = u.error;
+  else if (u.checked_at) note.textContent = `Up to date. Last checked ${new Date(u.checked_at * 1000).toLocaleString()}.`;
+  else note.textContent = u.auto_check === false ? "Automatic checks are off." : "Checks for updates once a day.";
+  const banner = $("update-banner");
+  banner.hidden = !u.available || !u.latest;
+  if (!banner.hidden) {
+    $("update-banner-text").textContent = `Hermit ${u.latest} is available.`;
+    $("update-notes").href = `https://github.com/xzZero/Hermit/releases/tag/${encodeURIComponent(u.tag || "v" + u.latest)}`;
+    $("update-install").disabled = !!u.installing;
+  }
   clearTimeout(updatePoll);
-  if (u.checking && $("settings").classList.contains("open")) updatePoll = setTimeout(refreshUpdate, 1500);
+  if (u.checking) updatePoll = setTimeout(refreshUpdate, 1500);
 }
 $("update-action").onclick = async () => {
-  if (updateState?.available) {
-    if (!confirm(`Install Hermit ${updateState.latest} now? macOS shuts down and Hermit closes during the update. Save your work in Mac apps first.`)) return;
-    $("update-action").disabled = true;
-    const r = await apiJob("/api/update/install");
-    if (!r.ok) toast(r.error || "The update couldn't be started.", "bad");
-    else toast("Installing the update. Hermit opens again when it's done.");
-  } else {
-    await api("/api/update/check", { method: "POST" });
-  }
+  $("update-action").disabled = true;
+  try { await api("/api/update/check", { method: "POST" }); } catch {}
   refreshUpdate();
 };
-bindSwitch("update-auto", refreshUpdate, (on) => api("/api/update/auto", { method: "POST", json: { enabled: on } }), "Couldn't change the update setting.");
+$("update-install").onclick = async () => {
+  const v = updateState?.latest;
+  if (!v) return;
+  if (!confirm(`Install Hermit ${v}?\n\nHermit downloads the installer from github.com/xzZero/Hermit and runs it only if the release's checksum file is signed with Hermit's release key and the installer matches its SHA-256 checksum. ` +
+    `Hermit is not code-signed, so Windows SmartScreen may warn you about the installer.\n\n` +
+    `macOS shuts down and Hermit closes during the update. Save your work in Mac apps first.`)) return;
+  $("update-install").disabled = true;
+  const r = await apiJob("/api/update/install");
+  if (!r || !r.ok) toast((r && r.error) || "The update couldn't be started.", "bad");
+  else toast(`Signature and checksum verified. The Hermit ${v} installer is starting.`);
+  refreshUpdate();
+};
+$("update-skip").onclick = async () => {
+  const v = updateState?.latest;
+  if (!v) return;
+  let r; try { r = await api("/api/update/skip", { method: "POST", json: { version: v } }); } catch { r = null; }
+  if (!r || !r.ok) toast((r && r.error) || "Couldn't skip this version.", "bad");
+  refreshUpdate();
+};
+bindSwitch("update-auto", refreshUpdate, (on) => api("/api/update/settings", { method: "POST", json: { auto_check: on } }), "Couldn't change the update setting.");
+bindSwitch("update-pre", refreshUpdate, (on) => api("/api/update/settings", { method: "POST", json: { prereleases: on } }), "Couldn't change the update setting.");
 
 async function refreshUiScale() {
   let r;
@@ -1046,7 +1066,7 @@ async function refreshShareDrives() {
 // file-only). The file is read again when a page opens or the window gets focus, so hand edits
 // show; a field with an unsaved edit keeps it and offers the file's value instead.
 const CFG_TOGGLES = { "cfg-automount": "automount.enabled", "cfg-forwarding": "network.localhostForwarding",
-  "cfg-interop": "interop.enabled", "cfg-interop-path": "interop.appendWindowsPath",
+  "cfg-interop": "interop.enabled", "cfg-interop-path": "interop.appendWindowsPath", "cfg-user-sudo": "user.passwordlessSudo",
   "cfg-kb-translate": "keyboard.translateShortcuts", "cfg-kb-capture": "keyboard.captureSystemKeys" };
 const CFG_TEXTS = { "cfg-exclude-ports": "network.excludePorts", "cfg-user-default": "user.default",
   "cfg-proxy-server": "proxy.server", "cfg-proxy-bypass": "proxy.bypass" };
@@ -1082,6 +1102,11 @@ async function refreshHermitConfig() {
   $("cfg-proxy-mode").value = r.values["proxy.mode"];
   $("cfg-proxy-manual").hidden = r.values["proxy.mode"] !== "manual";
   $("cfg-interop-allow").textContent = "Allowed: " + ((r.interop_allow || []).join(", ") || "none");
+  // 0.3.2: off only once Hermit's own login works in macOS (on can always be set again).
+  const sudoLocked = r.privileged_login !== true && r.values["user.passwordlessSudo"] !== false;
+  $("cfg-user-sudo").disabled = sudoLocked;
+  $("cfg-user-sudo-note").textContent = sudoLocked
+    ? "Needs one repair: start macOS once with this Hermit version. If this stays, run hmt --repair for this instance once." : "";
   $("cfg-path").textContent = r.path || "—";
   const warnings = r.warnings || [];
   $("cfg-warnings").textContent = warnings.length ? "Problems in .hermitconfig, defaults used: " + warnings.join("; ") : "";
@@ -1558,7 +1583,10 @@ refreshApps();
 refreshRuntime();
 pollInstall();
 checkStorage();
+refreshUpdate();
 setInterval(refreshRuntime, 2500);
+// The update banner: hermitd checks at most once a day, so a slow poll is enough.
+setInterval(refreshUpdate, 10 * 60 * 1000);
 // Pick up App Store registrations even if an automatic job starts and finishes between polls.
 setInterval(refreshApps, 10000);
 

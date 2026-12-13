@@ -147,6 +147,14 @@ add_test(NAME hermit_cli_product_version
     COMMAND powershell -NoProfile -Command
     "$i = (Get-Item -LiteralPath '$<TARGET_FILE:hermit>').VersionInfo; $n = '{0}.{1}.{2}' -f $i.FileMajorPart, $i.FileMinorPart, $i.FileBuildPart; if ($i.ProductVersion -ne '${WSM_VERSION_LABEL}' -or $n -ne '${PROJECT_VERSION}' -or $i.FilePrivatePart -ne 0) { Write-Host \"ProductVersion '$($i.ProductVersion)', file version $n.$($i.FilePrivatePart), expected '${WSM_VERSION_LABEL}' and ${PROJECT_VERSION}.0\"; exit 1 }")
 
+# L-113: every Hermit program embeds hermit.manifest (long paths, UTF-8 code page). The manifest
+# resource is plain UTF-8 text inside the exe, so a byte search finds it.
+foreach(t hermit wsm wsmd WsmManager wsmlaunch)
+    add_test(NAME hermit_manifest_${t}
+        COMMAND powershell -NoProfile -Command
+        "$s = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes('$<TARGET_FILE:${t}>')); if ($s -notmatch '<longPathAware[^>]*>true</longPathAware>' -or $s -notmatch '<activeCodePage[^>]*>UTF-8</activeCodePage>') { Write-Host '$<TARGET_FILE_NAME:${t}> does not embed hermit.manifest (longPathAware, activeCodePage UTF-8)'; exit 1 }")
+endforeach()
+
 # P3 M3.6-F G2: the QEMU ship gate refuses an unpatched or unpinned QEMU.
 add_test(NAME hermit_qemu_gate_tests
     COMMAND powershell -NoProfile -ExecutionPolicy Bypass -File "${PROJECT_SOURCE_DIR}/packaging/tests/qemu-gate-tests.ps1")
@@ -331,7 +339,7 @@ target_link_libraries(hermit_clipboard_tests PRIVATE wsm-services)
 add_test(NAME hermit_clipboard_tests COMMAND hermit_clipboard_tests)
 
 add_executable(hermit_updater_tests hermit_updater_tests.cpp)
-target_link_libraries(hermit_updater_tests PRIVATE wsm-appman)
+target_link_libraries(hermit_updater_tests PRIVATE wsm-appman tweetnacl)
 add_test(NAME hermit_updater_tests COMMAND hermit_updater_tests)
 
 add_executable(hermit_app_registry_json_tests hermit_app_registry_json_tests.cpp)
@@ -345,6 +353,10 @@ add_test(NAME hermit_app_quit_tests COMMAND hermit_app_quit_tests)
 add_executable(hermit_background_work_tests hermit_background_work_tests.cpp)
 target_link_libraries(hermit_background_work_tests PRIVATE wsm-appman)
 add_test(NAME hermit_background_work_tests COMMAND hermit_background_work_tests)
+
+add_executable(hermit_streamer_stop_tests hermit_streamer_stop_tests.cpp)
+target_link_libraries(hermit_streamer_stop_tests PRIVATE wsm-appman)
+add_test(NAME hermit_streamer_stop_tests COMMAND hermit_streamer_stop_tests)
 
 # Built with the same manifest as Hermit's programs (UTF-8 code page, long paths).
 add_executable(hermit_utf8_paths_tests hermit_utf8_paths_tests.cpp "${PROJECT_SOURCE_DIR}/src/wsm-runtime/hermit.manifest")
@@ -461,6 +473,15 @@ add_test(NAME hermit_stream_dirty_tests COMMAND hermit_stream_dirty_tests)
 add_executable(hermit_guest_clock_tests hermit_guest_clock_tests.cpp)
 target_include_directories(hermit_guest_clock_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/wsm-runtime/include")
 add_test(NAME hermit_guest_clock_tests COMMAND hermit_guest_clock_tests)
+
+# 0.3.2 (security review L-4.1/L-9.1): Hermit's privileged login and the macOS user's sudo.
+add_executable(hermit_guest_privileged_tests hermit_guest_privileged_tests.cpp)
+target_link_libraries(hermit_guest_privileged_tests PRIVATE wsm-appman)
+add_test(NAME hermit_guest_privileged_tests COMMAND hermit_guest_privileged_tests)
+if(WSM_TEST_BASH)
+    add_test(NAME hermit_privileged_script_tests COMMAND "${WSM_TEST_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/hermit-privileged-tests.sh"
+        "${PROJECT_SOURCE_DIR}/src/wsm-guest/agent/hermit-privileged.sh")
+endif()
 
 add_executable(hermit_instance_snapshot_tests hermit_instance_snapshot_tests.cpp)   # P4 V1
 target_link_libraries(hermit_instance_snapshot_tests PRIVATE wsm-appman)

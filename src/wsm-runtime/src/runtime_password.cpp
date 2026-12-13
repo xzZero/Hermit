@@ -3,6 +3,7 @@
 #include "wsm/runtime_password.hpp"
 #include "wsm/secret_file.hpp"
 #include "wsm/guest_app_path.hpp"
+#include "wsm/guest_privileged.hpp"
 #include "wsm/ssh_private_key.hpp"
 #include "wsm/ssh_tools.hpp"
 #include "wsm/ssh_port.hpp"
@@ -39,7 +40,7 @@ int run_guest_script(const std::string& root, const std::string& script) {
     if (key.empty()) { CloseHandle(read_pipe); CloseHandle(write_pipe); CloseHandle(nul); return -1; }
     std::string cmd = ssh_tool_command("ssh") + " -T -i \"" + key +
         "\" -p " + std::to_string(runtime_ssh_port(root)) + " -o IdentitiesOnly=yes -o BatchMode=yes" + ssh_trust_options(root) + ""
-        " -o LogLevel=ERROR -o ConnectTimeout=8 wsm@127.0.0.1 /bin/sh -s";
+        " -o LogLevel=ERROR -o ConnectTimeout=8 " + root_login(root) + " \"" + root_command("/bin/sh -s") + "\"";   // as root (0.3.2)
     STARTUPINFOA si{}; si.cb = sizeof(si); si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_HIDE; si.hStdInput = read_pipe; si.hStdOutput = nul; si.hStdError = nul;
     PROCESS_INFORMATION pi{};
@@ -178,8 +179,8 @@ bool change_runtime_password_with_runner(const std::string& root, const std::str
         "  [ \"$old_ok\" = 1 ] && sudo -n /usr/bin/dscl . -passwd /Users/wsm \"$old\" && exit 14\n"
         "  exit 15\nfi\n"
         // Keep the login keychain unlockable with the new password (no prompt for the old one).
-        "if [ \"$old_ok\" = 1 ]; then /usr/bin/security set-keychain-password -o \"$old\" -p \"$new\" "
-        "\"$HOME/Library/Keychains/login.keychain-db\" >/dev/null 2>&1 || true; fi\n"
+        "if [ \"$old_ok\" = 1 ]; then /usr/bin/sudo -n -u wsm -H /usr/bin/security set-keychain-password -o \"$old\" -p \"$new\" "
+        "/Users/wsm/Library/Keychains/login.keychain-db >/dev/null 2>&1 || true; fi\n"
         "exit 0\n";
     const int rc = runner(root, script);
     if (rc != 0) {

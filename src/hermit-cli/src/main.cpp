@@ -105,6 +105,10 @@ int run_guest(const hermit::Options& o, const std::string& root, const std::stri
         for (const auto& w : cfg.warnings) std::cerr << "hmt: " << cfg_path.filename().string() << ": " << w << "\n";
         if (cfg.user_default != "wsm") spec.user = cfg.user_default;   // wsm is the ssh login user
     }
+    if (spec.user == "wsm") spec.user.reset();   // the login user itself: no sudo (it may need a password, 0.3.2)
+    // 0.3.2: another user through Hermit's privileged login's sudo, so the macOS user's own sudo may
+    // ask for a password ([user] passwordlessSudo = false).
+    if (spec.user && wsm::runtime::privileged_login_ready(root)) g.login = L"_hermit@127.0.0.1";
     spec.exec = o.exec;
     // Exported after the wrapper's LANG default, so HERMITENV can override LANG.
     spec.env = hermit::hermitenv_vars(env_var(L"HERMITENV").value_or(L""), env_var, shares, std::cerr);

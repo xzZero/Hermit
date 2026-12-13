@@ -52,7 +52,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $repo 'CMakeLists.txt') -Destination $copyRepo
     # The notices step compares LICENSES\third-party with the checkout's copy (L-802).
     Copy-Item -LiteralPath (Join-Path $repo 'LICENSES') -Destination $copyRepo -Recurse
-    foreach ($f in 'verify-release.ps1', 'stage-utils.ps1', 'qemu-gate.ps1', 'make-source-bundle.ps1', 'source-map.txt', 'patches') {
+    foreach ($f in 'verify-release.ps1', 'stage-utils.ps1', 'qemu-gate.ps1', 'make-source-bundle.ps1', 'source-map.txt', 'user-path.ps1', 'patches') {
         Copy-Item -LiteralPath (Join-Path $packaging $f) -Destination $copy -Recurse
     }
     $manifest = Join-Path $copy 'qemu-manifest.json'
@@ -77,9 +77,11 @@ try {
     Set-Content -LiteralPath $msys2Lock -Value $lockLines -Encoding ASCII
 
     # Builds the four assets for version $v; $Package and $Bundle change the staged folders, $Assets
-    # the asset folder after SHA256SUMS is written. Returns the asset folder.
+    # the asset folder after SHA256SUMS is written. Returns the asset folder. Beside it, installed\
+    # is what the installer puts in {app}: the package, setup\user-path.ps1 and Inno's uninstaller;
+    # $Installed changes it.
     function New-Release([string]$name, [string]$v = $good, [string]$hermit = $hermitGood,
-                         [scriptblock]$Package = {}, [scriptblock]$Bundle = {}, [scriptblock]$Assets = {}) {
+                         [scriptblock]$Package = {}, [scriptblock]$Bundle = {}, [scriptblock]$Assets = {}, [scriptblock]$Installed = {}) {
         $base = Join-Path $tmp $name
         $pkg = Join-Path $base "stage\Hermit-$v-win64"
         $q = Join-Path $pkg 'runtime\reims-ctl\qemu\current'
@@ -115,16 +117,32 @@ try {
         }
         Set-Content -LiteralPath "$out\SHA256SUMS-$v.txt" -Value $lines -Encoding ASCII
         & $Assets $out
+
+        $inst = Join-Path $base 'installed'
+        Copy-Item -LiteralPath $pkg -Destination $inst -Recurse
+        New-Item -ItemType Directory -Path "$inst\setup" | Out-Null
+        Copy-Item -LiteralPath (Join-Path $packaging 'user-path.ps1') -Destination "$inst\setup\"
+        Write-File "$inst\unins000.exe" 'uninstaller'
+        Write-File "$inst\unins000.dat" 'uninstall log'
+        & $Installed $inst
         $out
     }
 
     # $fails: the check names (FAIL line prefixes) that must fail; none means every check passes.
-    function Expect([string]$name, [string]$dir, [string[]]$fails = @(), [string]$tag = "v$good", [string]$mustNotPrint = '', [string[]]$known = @(), [string]$pinFile = 'bin\lib.dll') {
+    # $ci: the CI variable verify-release.ps1 sees (none by default, so the cases without
+    # -installed skip the installer check even on a CI runner); -installed passes the release's
+    # installed\ folder as -InstalledDir.
+    function Expect([string]$name, [string]$dir, [string[]]$fails = @(), [string]$tag = "v$good", [string]$mustNotPrint = '', [string[]]$known = @(), [string]$pinFile = 'bin\lib.dll', [string]$ci = '', [switch]$installed) {
         $ErrorActionPreference = 'Continue'
         Set-Content -LiteralPath $pinsFile -Encoding ASCII -Value ("@{ '$pinFile' = @(" + (($known | ForEach-Object { "'$_'" }) -join ', ') + ') }')
-        $text = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $copy 'verify-release.ps1') `
-            -Dir $dir -Tag $tag 2>&1 | Out-String
-        $code = $LASTEXITCODE
+        $inst = @(if ($installed) { '-InstalledDir', (Join-Path (Split-Path -Parent $dir) 'installed') })
+        $saved = $env:CI
+        $env:CI = $ci
+        try {
+            $text = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $copy 'verify-release.ps1') `
+                -Dir $dir -Tag $tag @inst 2>&1 | Out-String
+            $code = $LASTEXITCODE
+        } finally { $env:CI = $saved }
         $failed = @([regex]::Matches($text, '(?m)^FAIL (\w+)') | ForEach-Object { $_.Groups[1].Value })
         $ok = (($failed | Sort-Object) -join ',') -eq (($fails | Sort-Object) -join ',') -and $code -eq [int][bool]$fails.Count
         if ($mustNotPrint -and $text.Contains($mustNotPrint)) { $ok = $false }
@@ -133,6 +151,42 @@ try {
 
     $goodDir = New-Release 'good'
     Expect 'good release passes' $goodDir
+    # The installer check compares release.yml's install of the Setup exe with the zip's package.
+    Expect 'good release with its install passes' $goodDir -installed -ci 'true'
+    Expect 'CI without an install fails the installer check' $goodDir @('installer') -ci 'true'
+    Expect 'install missing a package file fails' (New-Release 'imiss' -Installed { param($i) Remove-Item -LiteralPath "$i\bin\hmt.exe" }) @('installer') -installed
+    Expect 'install with a changed file fails' (New-Release 'ichg' -Installed { param($i) Write-File "$i\ui\app.js" 'other' }) @('installer') -installed
+    Expect 'install with an extra file fails' (New-Release 'iextra' -Installed { param($i) Write-File "$i\bin\extra.dll" 'x' }) @('installer') -installed
+    Expect 'install with a changed user-path.ps1 fails' (New-Release 'ipath' -Installed { param($i) Write-File "$i\setup\user-path.ps1" 'x' }) @('installer') -installed
+    Expect 'install without its uninstaller fails' (New-Release 'iunins' -Installed { param($i) Remove-Item -LiteralPath "$i\unins000.exe" }) @('installer') -installed
+    $instToken = 'ghp_' + ('Z9y8X7w6V5' * 4).Substring(0, 36)
+    Expect 'secret in the install fails, value not printed' (New-Release 'isecret' -Installed { param($i) Write-File "$i\unins000.dat" $instToken }) @('secrets') -installed -mustNotPrint $instToken
+
+    # L-115: SHA256SUMS-<v>.txt.sig, when present, must verify with the copy's release-signing-key.txt
+    # (a throwaway key made here, never the real one).
+    $keyFile = Join-Path $copy 'release-signing-key.txt'
+    Set-Content -LiteralPath $keyFile -Encoding ASCII -Value @('# test', 'none')
+    Expect 'signature without a release key fails' (New-Release 'sigkey' -Assets { param($o) Write-File "$o\SHA256SUMS-$good.txt.sig" 'x' }) @('signature')
+    $openssl = Get-OpenSsl3
+    # On CI these cases must run: a runner without OpenSSL 3 fails instead of skipping them.
+    if (-not $openssl -and $env:CI) { Write-Host 'FAIL signature verification cases: no OpenSSL 3 on this CI runner'; $failures++ }
+    elseif (-not $openssl) { Write-Host 'SKIP signature verification cases: no OpenSSL 3 here (Git for Windows usr\bin has one)' }
+    else {
+        $k = Join-Path $tmp 'test-release-key.pem'; $kd = Join-Path $tmp 'test-release-key.der'
+        if ((Invoke-Quiet $openssl @('genpkey', '-algorithm', 'ed25519', '-out', $k)) -ne 0 -or
+            (Invoke-Quiet $openssl @('pkey', '-in', $k, '-pubout', '-outform', 'DER', '-out', $kd)) -ne 0) { throw 'openssl could not make a test key' }
+        $der = [IO.File]::ReadAllBytes($kd)
+        Set-Content -LiteralPath $keyFile -Encoding ASCII -Value (-join ($der[($der.Length - 32)..($der.Length - 1)] | ForEach-Object { $_.ToString('x2') }))
+        # Signs $in into $o\SHA256SUMS-<v>.txt.sig as the sign job does: base64 of the raw signature.
+        $sign = { param([string]$o, [string]$in)
+            $bin = Join-Path $o 'sig.bin'
+            if ((Invoke-Quiet $openssl @('pkeyutl', '-sign', '-rawin', '-inkey', $k, '-in', $in, '-out', $bin)) -ne 0) { throw 'openssl could not sign' }
+            Write-File "$o\SHA256SUMS-$good.txt.sig" ([Convert]::ToBase64String([IO.File]::ReadAllBytes($bin)) + "`n")
+            Remove-Item -LiteralPath $bin }
+        Expect 'signed checksum file passes' (New-Release 'signed' -Assets { param($o) & $sign $o "$o\SHA256SUMS-$good.txt" })
+        Expect 'signature of other bytes fails' (New-Release 'sigother' -Assets { param($o) & $sign $o "$o\Hermit-Setup-$good.exe" }) @('signature')
+        Expect 'malformed signature fails' (New-Release 'sigbad' -Assets { param($o) Write-File "$o\SHA256SUMS-$good.txt.sig" 'abc' }) @('signature')
+    }
     # A2-7 L1: the old test overrides are gone, so a run with one never passes.
     foreach ($o in @('-Manifest', $manifest), @('-KnownKeySha256', ('0' * 64)), @('-Msys2Lock', $msys2Lock)) {
         & { $ErrorActionPreference = 'Continue'

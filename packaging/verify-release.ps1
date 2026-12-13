@@ -1,19 +1,23 @@
 # Checks a downloaded release draft before the owner publishes it
-# (the agent items: checksums, QEMU gate, secrets, GPL source bundle, version, notices).
+# (the agent items: checksums, the checksum file's signature, QEMU gate, secrets, GPL source
+# bundle, version, notices).
 #
 #   gh release download v<version> -R xzZero/Hermit -D <empty folder>
 #   powershell -NoProfile -ExecutionPolicy Bypass -File packaging\verify-release.ps1 -Dir <folder> -Tag v<version>
 #
 # Run it from a checkout of the release commit: the QEMU manifest, patch set and notice list come
 # from this repository. Each check prints PASS or FAIL with its reasons; any FAIL exits 1.
-# Everything is unpacked into a fresh temp folder that is deleted at the end. Nothing is installed.
+# Everything is unpacked into a fresh temp folder that is deleted at the end. Nothing is installed:
+# -InstalledDir names a folder the Setup exe was already installed into (release.yml does that on
+# its runner); without it the installer check is skipped, except on CI, where it fails.
 # Secret findings name the file and the pattern, never the matched text.
 # There is no override parameter: the pins are always the files next to this script
 # (qemu-manifest.json, release-key-pins.psd1, msys2-sources.lock), so a pass is always a real
 # verification. The tests run a copy of the packaging folder that holds their own pin files (A2-7 L1).
 param(
     [Parameter(Mandatory = $true)][string]$Dir,
-    [Parameter(Mandatory = $true)][string]$Tag
+    [Parameter(Mandatory = $true)][string]$Tag,
+    [string]$InstalledDir
 )
 $ErrorActionPreference = 'Stop'
 # Windows PowerShell 5.1 leaves $PSScriptRoot empty in param defaults under -File.
@@ -41,6 +45,7 @@ if (-not (Test-Path -LiteralPath $Dir -PathType Container)) { Write-Host "FAIL n
 $Dir = (Resolve-Path -LiteralPath $Dir).Path
 $zipName = "Hermit-$v-win64.zip"; $setupName = "Hermit-Setup-$v.exe"; $srcName = "Hermit-$v-gpl-sources.zip"
 $sumsName = "SHA256SUMS-$v.txt"
+$sigName = "$sumsName.sig"
 $assets = @($zipName, $setupName, $srcName)
 $work = Join-Path ([IO.Path]::GetTempPath()) ('hermit-verify-release-' + [guid]::NewGuid().ToString('N'))
 $pkg = Join-Path $work "pkg\Hermit-$v-win64"
@@ -66,8 +71,19 @@ try {
             if ($got -ne $listed[$n]) { "$n has SHA-256 $got, $sumsName says $($listed[$n])" }
         }
         foreach ($f in Get-ChildItem -LiteralPath $Dir -Force) {
-            if ($f.Name -ne $sumsName -and -not $listed.ContainsKey($f.Name)) { "unlisted asset: $($f.Name)" }
+            if ($f.Name -ne $sumsName -and $f.Name -ne $sigName -and -not $listed.ContainsKey($f.Name)) { "unlisted asset: $($f.Name)" }
         }
+    }
+
+    # L-115: hermitd installs an update only with this signature, so a draft that has it must verify.
+    Step "signature: $sigName, when present, verifies $sumsName with release-signing-key.txt" {
+        $sig = Join-Path $Dir $sigName
+        if (-not (Test-Path -LiteralPath $sig -PathType Leaf)) { Write-Host "     no $sigName yet: release.yml's sign job adds it to the draft"; return }
+        $hex = Get-ReleaseKeyHex (Join-Path $here 'release-signing-key.txt')
+        if (-not $hex) { return 'release-signing-key.txt holds no release signing key' }
+        $openssl = Get-OpenSsl3
+        if (-not $openssl) { return "OpenSSL 3 is needed to check $sigName (Git for Windows has one in usr\bin)" }
+        Test-ReleaseSignature (Join-Path $Dir $sumsName) $sig $hex $openssl $work
     }
 
     Step "package: $zipName expands and its QEMU passes the ship gate" {
@@ -94,17 +110,34 @@ try {
         foreach ($k in $pinned.Keys) { "pinned QEMU file is missing: $k" }
     }
 
-    # The installer packs the same stage as the zip; it is unpacked only by a tool already on PATH.
-    $innoextract = Get-Command innoextract -ErrorAction SilentlyContinue
-    if ($innoextract) {
-        Step "installer: $setupName unpacks with innoextract" {
-            $setup = Join-Path $Dir $setupName
-            if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) { return "missing $setupName" }
-            & $innoextract.Source --silent --output-dir (Join-Path $work 'setup') $setup | Out-Null
-            if ($LASTEXITCODE -ne 0) { "innoextract failed with exit code $LASTEXITCODE" }
+    # The installer must put exactly the zip's package in {app}, plus setup\user-path.ps1 and Inno's
+    # uninstaller. A copy goes to setup\app, which the secrets step scans like the package.
+    if ($InstalledDir -or $env:CI) {
+        Step "installer: $setupName installed exactly the package, setup\user-path.ps1 and its uninstaller" {
+            if (-not $InstalledDir) { return 'no -InstalledDir; on CI the installer must be installed and checked, not skipped' }
+            if (-not (Test-Path -LiteralPath $InstalledDir -PathType Container)) { return "no install folder $InstalledDir" }
+            if (-not (Test-Path -LiteralPath $pkg -PathType Container)) { return 'the package was not unpacked (see above)' }
+            $inst = (Resolve-Path -LiteralPath $InstalledDir).Path.TrimEnd('\')
+            $want = @{}
+            foreach ($f in Get-ChildItem -LiteralPath $pkg -Recurse -File -Force) {
+                $want[$f.FullName.Substring($pkg.Length + 1)] = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash
+            }
+            $want['setup\user-path.ps1'] = (Get-FileHash -LiteralPath (Join-Path $here 'user-path.ps1') -Algorithm SHA256).Hash
+            $uninstaller = @('unins000.exe', 'unins000.dat')
+            foreach ($f in Get-ChildItem -LiteralPath $inst -Recurse -File -Force) {
+                $rel = $f.FullName.Substring($inst.Length + 1)
+                if ($uninstaller -contains $rel) { continue }
+                if (-not $want.ContainsKey($rel)) { "installed file $rel is not in the package"; continue }
+                if ((Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash -ne $want[$rel]) { "installed $rel differs from the package" }
+                $want.Remove($rel)
+            }
+            foreach ($rel in $want.Keys) { "$rel was not installed" }
+            foreach ($rel in $uninstaller) { if (-not (Test-Path -LiteralPath (Join-Path $inst $rel) -PathType Leaf)) { "no $rel (Inno's uninstaller)" } }
+            New-Item -ItemType Directory -Path (Join-Path $work 'setup') | Out-Null
+            Copy-Item -LiteralPath $inst -Destination (Join-Path $work 'setup\app') -Recurse
         }
     } else {
-        Write-Host "SKIP installer: innoextract is not on PATH, so $setupName is not unpacked or scanned (the zip holds the same stage)"
+        Write-Host "SKIP installer: no -InstalledDir, so $setupName is not checked (release.yml installs it on its runner)"
     }
 
     Step "GPL source bundle: $srcName holds the pinned archives, the MSYS2 source packages, source-map.txt, SOURCES.txt and exactly the built patches" {

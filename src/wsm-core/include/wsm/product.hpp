@@ -47,13 +47,9 @@ inline constexpr const char* kPathToolName = "hmtpath";
 // The host's scratch folder in the guest, relative to $HOME (made before each use: scp needs it).
 inline constexpr const char* kGuestCacheDir = "Library/Caches/Hermit";
 
-inline constexpr const wchar_t* kUpdateRepo = L"/repos/xzZero/Hermit/releases/latest";
-inline constexpr const char* kWingetId = "xzZero.Hermit";
-inline constexpr bool kUpdaterEnabled = false;  // P0: updates are disabled, no network call is made.
-// Installers are downloaded only from here (review item 3).
+// Update checks read this release list (pre-releases included; /releases/latest skips them).
+inline constexpr const char* kUpdateFeed = "/repos/xzZero/Hermit/releases?per_page=30";
+// Installers and checksum files are downloaded only from here (review item 3).
 inline constexpr const char* kReleaseDownloadPrefix = "https://github.com/xzZero/Hermit/releases/download/";
-// The Authenticode signer (certificate subject name) an installer must carry. Not decided yet:
-// while empty, no update installs (the check fails closed). Set it with code signing (P8).
-inline constexpr const wchar_t* kUpdatePublisher = L"";
 
 } // namespace wsm::product
