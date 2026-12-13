@@ -27,6 +27,9 @@ qemu-display-latency.patch (WSM, after the one above: a frame the guest shows is
   to its fast interval at once. A key's echo: ~200 ms -> ~30 ms)
 qemu-usb-kbd-1ms.patch (WSM: usb-kbd's high-speed endpoint is polled every 1 ms, as the
   tablet's, instead of 8 ms)
+qemu-hid-fkeys.patch (Hermit L-601: usb-kbd's scancode-to-HID table puts F13-F24 and Menu
+  on their own USB keys; it put F13-F15 on F17-F19 and dropped F16-F24 and Menu. Only those
+  13 table entries change.)
 
 The patches retain QEMU's GPL licensing. The baseline sources and patches are
 required to reproduce this QEMU binary; they do not change the macOS disk.
