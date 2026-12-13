@@ -215,12 +215,19 @@ try {
     $br = Get-Content -LiteralPath (Join-Path $packaging 'build-release.ps1') -Raw
     Check 'the release stages exactly the five programs' (
         $br -match "foreach \(\`$exe in 'hermitdbg.exe', 'hermitd.exe', 'HermitManager.exe', 'hermitlaunch.exe', 'hmt.exe'\) \{")
+    # Release run 49060728780: build/qemu-reims also holds lib\libfdt.a; only bin\ and share\ are staged.
+    Check 'the release stages only QEMU''s bin and share folders' ($br -match "foreach \(\`$d in 'bin', 'share'\) \{ Copy-Dir \(Join-Path \`$qemu \`$d\)")
 
     # release-local.ps1 configures with the checked -Version as WSM_VERSION_LABEL, so hmt --version,
     # hermitd, /api/health and the Manager show the installer's version (e.g. 0.1.0-beta.1).
     $rl = Get-Content -LiteralPath (Join-Path $packaging 'release-local.ps1') -Raw
     $configure = [regex]::Match($rl, "(?ms)^Step 'Configure'\r?\n(.*?)^Step ").Groups[1].Value
     Check 'release-local.ps1 configures with -DWSM_VERSION_LABEL=$v' ($configure -match 'Exec ''configure'' \{ cmake [^\r\n]*"-DWSM_VERSION_LABEL=\$v"')
+    # Release run 49064601739: without the label a -suffix version's hmt.exe says 0.3.0 and verify-release fails.
+    $yml = Get-Content -LiteralPath (Join-Path (Split-Path -Parent $packaging) '.github\workflows\release.yml') -Raw
+    Check 'release.yml configures with -DWSM_VERSION_LABEL=$env:HERMIT_VERSION' ($yml -match '(?m)^\s+run: cmake -S \. -B build/release [^\r\n]*"-DWSM_VERSION_LABEL=\$env:HERMIT_VERSION"')
+    # Run 49068439164: '$pre = if (...) { @(''--prerelease'') }' is a string, and @pre splat it per character.
+    Check 'release.yml passes --prerelease as one argument' ($yml.Contains("`$pre = @(if (`$v -match '-') { '--prerelease' })"))
     Check 'release-local.ps1 checks $v before it configures' ($rl.IndexOf('$v -ne $cmake -and') -ge 0 -and $rl.IndexOf('$v -ne $cmake -and') -lt $rl.IndexOf("Step 'Configure'"))
 
     # release-local.ps1's QEMU source (owner 2026-12-10): the manifest's provenance picks exactly one.
