@@ -312,17 +312,21 @@ static int layout_text() {
     CHECK(events(km.key('E', true, held, L'e')) == "+alt +0 -0 +0 -0 +e -e +9 -9 -alt");
     CHECK(events(km.key('E', false, held)).empty());
     CHECK(events(km.key(VK_OEM_6, true, held, L'\x00B4', true)).empty());
+    CHECK(events(km.key(VK_OEM_6, false, held)).empty());
     CHECK(events(km.key(VK_SPACE, true, held, L' ')) == "+alt +0 -0 +0 -0 +b -b +4 -4 -alt");
     CHECK(events(km.key(VK_SPACE, false, held)).empty());
     CHECK(events(km.key(VK_OEM_5, true, held, L'^', true)).empty());
+    CHECK(events(km.key(VK_OEM_5, false, held)).empty());
     CHECK(events(km.key('Q', true, held, L'q')) == "+shift +6 -6 -shift +q -q");
     CHECK(events(km.key('Q', false, held)).empty());
     down = {VK_LSHIFT};                                                    // dead acute then Shift+A
     CHECK(events(km.key(VK_OEM_6, true, held, L'\x00B4', true)).empty());
+    CHECK(events(km.key(VK_OEM_6, false, held)).empty());
     CHECK(events(km.key('A', true, held, L'A')) == "-shift +alt +0 -0 +0 -0 +c -c +1 -1 -alt +shift");
     CHECK(events(km.key('A', false, held)).empty());
     down = {};
     CHECK(events(km.key(VK_OEM_6, true, held, L'\x00B4', true)).empty());   // a key without text drops it
+    CHECK(events(km.key(VK_OEM_6, false, held)).empty());
     CHECK(events(km.key(VK_LEFT, true, held)) == "+left");
     CHECK(events(km.key(VK_LEFT, false, held)) == "-left");
     CHECK(events(km.key('E', true, held, L'e')) == "+e");
