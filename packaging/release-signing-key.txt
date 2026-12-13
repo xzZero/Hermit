@@ -5,4 +5,4 @@
 # repository; it lives only in the "release-signing" environment's HERMIT_RELEASE_SIGNING_KEY secret.
 # "none" until the owner has generated the key pair: such builds refuse every update, and release
 # builds (-DHERMIT_REQUIRE_RELEASE_KEY=ON) refuse to configure.
-none
+7833310197d0b9e2d37107da32d7247e0ecc7ce21556196f9253f0ad44bb025b
