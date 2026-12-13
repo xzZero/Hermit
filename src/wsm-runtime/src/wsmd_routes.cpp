@@ -38,6 +38,7 @@
 #include "wsm/hermit_config.hpp"
 #include "wsm/resource_change.hpp"
 #include "wsm/storage_move.hpp"
+#include "wsm/xcode_xip.hpp"
 
 #include <winsock2.h>
 #include <windows.h>
@@ -98,7 +99,10 @@ std::string read_file_text(const std::string& path) {
     return ss.str();
 }
 
-std::string pick_macos_file_dialog() {
+// filter and title default to a Mac app or installer; the Xcode option asks for its .xip.
+std::string pick_macos_file_dialog(
+    const wchar_t* filter = L"macOS Apps & Installers (*.dmg;*.pkg;*.zip;*.gz;*.tgz;*.mpkg)\0*.dmg;*.pkg;*.zip;*.gz;*.tgz;*.mpkg\0All Files (*.*)\0*.*\0",
+    const wchar_t* title = L"Select a macOS Application (.dmg, .pkg, .zip)") {
     std::string out;
     // Run GetOpenFileNameW on a dedicated STA thread so it never deadlocks wsmd's MTA thread
     std::thread sta_dlg([&]() {
@@ -109,10 +113,10 @@ std::string pick_macos_file_dialog() {
         OPENFILENAMEW ofn{};
         ofn.lStructSize = sizeof(ofn);
         ofn.hwndOwner = owner;
-        ofn.lpstrFilter = L"macOS Apps & Installers (*.dmg;*.pkg;*.zip;*.gz;*.tgz;*.mpkg)\0*.dmg;*.pkg;*.zip;*.gz;*.tgz;*.mpkg\0All Files (*.*)\0*.*\0";
+        ofn.lpstrFilter = filter;
         ofn.lpstrFile = file_buf;
         ofn.nMaxFile = MAX_PATH * 4;
-        ofn.lpstrTitle = L"Select a macOS Application (.dmg, .pkg, .zip)";
+        ofn.lpstrTitle = title;
         ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
         if (GetOpenFileNameW(&ofn)) {
             int len = WideCharToMultiByte(CP_UTF8, 0, file_buf, -1, nullptr, 0, nullptr, nullptr);
@@ -2151,6 +2155,78 @@ void register_wsmd_routes(wsm::http::ApiRouter& r, WsmdContext& ctx) {
         HttpResponse resp;
         resp = http_response(200, "OK", ctx.installer.status_json());
         return resp;
+    }, kDefault, false, false});
+
+    // 0.3.2 "Install Xcode for iOS development" (setup wizard, Settings > Developer). The user's own
+    // .xip from developer.apple.com, checked on Windows before anything reaches macOS
+    // (check_xcode_file); free space is the runtime drive's. Null when the body has no path.
+    const auto xcode_check = [&ctx](const json& j, std::string& path) -> json {
+        const auto f = j.find("path");
+        if (f == j.end() || !f->is_string() || f->get<std::string>().empty()) return nullptr;
+        path = f->get<std::string>();
+        const auto c = wsm::runtime::check_xcode_file(path, ctx.root);
+        json out{{"ok", c.ok}, {"version", c.version}, {"need_bytes", c.need_bytes}, {"free_bytes", c.free_bytes}};
+        if (!c.ok) out["error"] = c.error;
+        return out;
+    };
+    const json no_xip = {{"ok", false}, {"error", "Choose an Xcode .xip file."}};
+
+    r.add({"POST", "/api/dialog/pick-xcode", as_job(ctx, fixed_kind("pick-xcode-dialog"), [](const HttpRequest&, const json&) {
+        const std::string picked = pick_macos_file_dialog(L"Xcode archive (*.xip)\0*.xip\0", L"Choose the Xcode .xip you downloaded from Apple");
+        return picked.empty() ? wsm::http::json_response(200, {{"ok", false}, {"cancelled", true}})
+                              : wsm::http::json_response(200, {{"ok", true}, {"path", picked}});
+    }), kDefault, true, false});
+
+    r.add({"POST", "/api/xcode/check", [xcode_check, no_xip](const HttpRequest&, const json& j) {
+        std::string path;
+        const json c = xcode_check(j, path);
+        return c.is_null() ? wsm::http::json_response(400, no_xip) : wsm::http::json_response(200, c);
+    }, kDefault, true, false});
+
+    // Before macOS is set up (the wizard) the choice waits in xcode-pending; hermitd starts it
+    // once the runtime is ready (wsmd.cpp). Afterwards it starts at once.
+    r.add({"POST", "/api/xcode/install", [&ctx, xcode_check, no_xip](const HttpRequest&, const json& j) {
+        std::string path;
+        const json c = xcode_check(j, path);
+        if (c.is_null()) return wsm::http::json_response(400, no_xip);
+        if (c.at("ok") != true) return wsm::http::json_response(400, c);
+        const auto vm = ctx.runtime.current();
+        if (ctx.provisioner.busy() || !std::filesystem::exists(vm.ready_marker())) {
+            std::error_code ec;
+            std::filesystem::create_directories(vm.config_dir(), ec);
+            std::ofstream out(wsm::runtime::xcode_pending_file(vm.config_dir()), std::ios::binary | std::ios::trunc);
+            out << path;
+            out.close();
+            if (!out) return wsm::http::json_response(500, {{"ok", false}, {"error", "Hermit couldn't save the Xcode choice."}});
+            return wsm::http::json_response(200, {{"ok", true}, {"pending", true}, {"version", c.at("version")}});
+        }
+        // The licence is accepted silently, as upstream WSM does (owner, Q-P4-2); with the iOS platform.
+        const uint64_t job = ctx.installer.start(path, false, true, true);
+        if (!job) return wsm::http::json_response(409, {{"ok", false}, {"error", "Another app is being installed. Try again when it finishes."}});
+        return wsm::http::json_response(200, {{"ok", true}, {"job", job}, {"version", c.at("version")}});
+    }, kDefault, true, false});
+
+    // pending: the waiting .xip's file name ("" when none); install: /api/apps/install/status.
+    r.add({"GET", "/api/xcode/status", [&ctx](const HttpRequest&, const json&) {
+        std::string pending;
+        {
+            std::ifstream in(wsm::runtime::xcode_pending_file(ctx.runtime.current().config_dir()), std::ios::binary);
+            std::getline(in, pending);
+        }
+        const auto cut = pending.find_last_of("\\/");
+        return wsm::http::json_response(200, {{"pending", cut == std::string::npos ? pending : pending.substr(cut + 1)},
+                                              {"install", json::parse(ctx.installer.status_json())}});
+    }, kDefault, false, false});
+
+    // Drops a waiting choice, or stops a running .xip install. ok: false when neither was there.
+    r.add({"POST", "/api/xcode/cancel", [&ctx](const HttpRequest&, const json&) {
+        std::error_code ec;
+        bool cancelled = std::filesystem::remove(wsm::runtime::xcode_pending_file(ctx.runtime.current().config_dir()), ec);
+        const auto s = ctx.installer.status();
+        std::string ext = s.file.size() > 4 ? s.file.substr(s.file.size() - 4) : std::string();
+        for (auto& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (s.running && ext == ".xip" && ctx.installer.cancel()) cancelled = true;
+        return wsm::http::json_response(200, {{"ok", cancelled}});
     }, kDefault, false, false});
 
     r.add({"GET", "/api/stream/status", [&ctx](const HttpRequest& req, const json& j) {

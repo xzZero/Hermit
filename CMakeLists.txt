@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(Hermit VERSION 0.3.3 LANGUAGES C CXX)
+project(Hermit VERSION 1.0.0 LANGUAGES C CXX)
 
 # The full release version shown by hmt --version, hermitd, /api/health and the Manager, and the
 # ProductVersion text of hmt.exe. packaging\release-local.ps1 sets it to the tag version (e.g.

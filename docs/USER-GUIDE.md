@@ -2,7 +2,7 @@
 
 Hermit runs macOS in a virtual machine on Windows and shows each Mac app in its own Windows window. This guide covers installing Hermit, using Mac apps, the `hmt` command, settings and troubleshooting.
 
-Hermit is an early release. Some features are marked experimental: they may not work on every PC.
+Some features are marked experimental: they may not work on every PC.
 
 ## Contents
 
@@ -188,6 +188,8 @@ An instance is one macOS installation. The first one is called `hermit-default`.
 | `hmt --keychain-import <file>` | Import a signing identity (`.p12`, `.pfx`) or a provisioning profile (`.mobileprovision`) into macOS. |
 | `hmt --keychain-unlock` | Unlock the macOS login keychain for `codesign` over `hmt`. |
 
+Without the command line, choose **Install Xcode for iOS development** during setup or in Settings > Developer, and pick the Xcode `.xip` you downloaded from developer.apple.com. Hermit checks it first (Xcode 26 or earlier, Apple's file name, enough free space), then installs it in the background with the iOS Simulator. Cancel stops it.
+
 In macOS, `hmt-sim` drives the iOS Simulator (experimental) once Xcode is installed. Run `hmt hmt-sim` without arguments to see its commands. JTAG debugging with OpenOCD and GDB in macOS is also experimental: start each session with `reset halt`. Halting a running ESP32-S3 resets the chip.
 
 ## File sharing
@@ -252,7 +254,9 @@ A proxy that runs on this PC is reached from macOS as `10.0.2.2`; Hermit rewrite
 
 ## Updates
 
-Hermit does not update itself, and this build makes no update checks. To update:
+Once a day Hermit checks Hermit's releases on GitHub (Settings > General > **Check for updates automatically**) and shows a new version in the Manager. It installs an update only when you click Install. Updates offer stable releases only; turn on Settings > General > **Include pre-releases** to be offered test versions too.
+
+To update by hand:
 
 1. Download the new installer and `SHA256SUMS` file from the [Releases page](https://github.com/xzZero/Hermit/releases) and check the hash.
 2. Shut macOS down (Settings > General > **Shut down**, or `hmt --shutdown`). The installer refuses to update while macOS runs.

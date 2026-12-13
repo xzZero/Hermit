@@ -149,6 +149,9 @@ int main() {
     CHECK(compare_versions("1.0.0-alpha.1", "1.0.0-alpha.beta") < 0);   // numeric before alphanumeric
     CHECK(compare_versions("1.0.0-beta.2", "1.0.0-beta.11") < 0);       // numeric identifiers by value
     CHECK(compare_versions("1.0.0-rc.1", "1.0.0-beta.11") > 0);
+    CHECK(compare_versions("1.0.0", "0.3.3") > 0 && compare_versions("v1.0.0", "0.3.10") > 0);   // 1.0.0
+    CHECK(compare_versions("1.0.0-rc1", "0.3.3") > 0 && compare_versions("1.0.0-rc1", "1.0.0") < 0);
+    CHECK(compare_versions("1.0.1-ci.7", "1.0.0") > 0 && compare_versions("1.10.0", "1.9.0") > 0);
 
     // ---- tags: v<semver> only; anything else is never offered ----
     CHECK(valid_release_tag("v0.3.1") && valid_release_tag("v0.3.1-rc1") && valid_release_tag("v10.20.300-beta.2"));
@@ -171,6 +174,8 @@ int main() {
     CHECK(pick && pick->version == "0.3.1");                                     // stable only
     pick = pick_update(list({release("v0.3.1", false), release("v0.3.2-rc1")}), "0.3.1-rc1", true, "", error);
     CHECK(pick && pick->version == "0.3.2-rc1");                                 // newest wins
+    pick = pick_update(list({release("v1.0.0", false), release("v0.3.3")}), "0.3.3", false, "", error);
+    CHECK(pick && pick->version == "1.0.0");                                     // 0.3.3 to 1.0.0
     CHECK(!pick_update(list({release("v0.3.1", true, false, false)}), "0.3.0", true, "", error));   // no installer
     CHECK(!pick_update(list({release("v0.3.1", true, false, true, false)}), "0.3.0", true, "", error));   // unsigned sums
     const std::string elsewhere = R"([{"tag_name":"v0.3.1","draft":false,"prerelease":true,"assets":[
@@ -233,12 +238,20 @@ int main() {
     const std::string next = "99.0.0-rc1";
     const auto never_checked = [&] { std::ofstream(config / "update-checked") << 0 << "\n"; };
 
-    {   // Defaults: auto-check on, pre-releases in. No network: silent, logged only.
+    {   // Since 1.0.0 pre-releases are off without the key, also with a 0.3.x "off" marker left over.
+        FakeNet net;
+        CHECK(!Updater(root.string(), net.io()).state().prereleases);
+        std::ofstream(config / "update-prereleases-off") << "off\n";
+        CHECK(!Updater(root.string(), net.io()).state().prereleases);
+        fs::remove(config / "update-prereleases-off", ec);
+    }
+    {   // Defaults: auto-check on, pre-releases out. No network: silent, logged only.
         FakeNet net;
         net.online = false;
         {
             Updater u(root.string(), net.io());
-            CHECK(u.state().auto_check && u.state().prereleases);
+            CHECK(u.state().auto_check && !u.state().prereleases);
+            CHECK(u.set_prereleases(true) && Updater(root.string(), net.io()).state().prereleases);   // kept
             std::vector<std::string> notes;
             u.set_notifier([&](const std::string& v) { notes.push_back(v); });
             u.tick();

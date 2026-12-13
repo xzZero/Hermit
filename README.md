@@ -4,7 +4,7 @@
 
 Hermit runs macOS in a virtual machine on your Windows PC and shows each Mac app in its own window, next to your Windows apps. Mac apps get Start menu entries and taskbar buttons, share the clipboard with Windows and can open files from shared Windows folders. The `hmt` command runs macOS commands from a Windows terminal, in the style of WSL. Hermit does not include macOS: setup downloads it from Apple. Hermit is a fork of [WSM](https://github.com/mxhm11cr/WSM).
 
-**Status: early release.** Expect rough edges. Please report problems at <https://github.com/xzZero/Hermit/issues>.
+**Status: stable (1.0.0).** Please report problems at <https://github.com/xzZero/Hermit/issues>.
 
 ## Screenshots
 

@@ -36,11 +36,6 @@ std::string jesc(const std::string& s) {
     return o;
 }
 
-std::string lower(std::string s) {
-    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
-}
-
 // A file name that's safe on the remote command line; keeps compound extensions (.tar.gz).
 std::string safe_remote_name(const std::string& name) {
     std::string o;
@@ -121,6 +116,8 @@ int run_hidden_w(std::wstring cmdline, DWORD timeout_ms) {
     return static_cast<int>(code);
 }
 
+const char* const kCancelled = "The install was cancelled.";
+
 } // namespace
 
 std::string install_failure_reason(int rc, const std::string& last_error) {
@@ -167,6 +164,7 @@ uint64_t AppInstaller::start(const std::string& raw, bool open_after, bool accep
     while (!path.empty() && (path.back() == '\r' || path.back() == '\n' || path.back() == ' ' || path.back() == '"')) path.pop_back();
     while (!path.empty() && (path.front() == '"' || path.front() == ' ')) path.erase(0, 1);
     uint64_t job = next_job_.fetch_add(1);
+    cancel_.store(false);
     {
         std::lock_guard<std::mutex> lk(mu_);
         st_ = InstallStatus{};
@@ -198,6 +196,24 @@ uint64_t AppInstaller::start_builtin(const std::string& a, bool open_after) {
     if (worker_.joinable()) worker_.join();
     worker_ = std::thread(&AppInstaller::run, this, job, a, open_after, true, true, false);
     return job;
+}
+
+bool AppInstaller::cancel() {
+    if (!busy_.load() || cancel_.exchange(true)) return busy_.load();
+    const std::string job = std::to_string(status().job);
+    set(status().percent, "Cancelling");
+    // wsm-install.sh ignores a closed ssh session (P7-S1), so stop this job's long steps in macOS;
+    // each then fails and cleans up. L-28.2: only this job's processes: root's xip by the inbox
+    // name, its signature check and xcodebuild by the stage folder (killed as root, through the same
+    // root command as the install), the iOS platform download by its PID. [x] keeps pkill off its
+    // own shell.
+    std::thread([this, job] {
+        const std::string cache = streamer_.guest_cache();
+        streamer_.guest_exec("kill \"$(cat ~/" + cache + "/xcode-" + job + ".pid 2>/dev/null)\" 2>/dev/null; true", nullptr, 30000);
+        streamer_.root_exec("pkill -f '/inbo[x]/" + job + "-|/wsm-instal[l][.][^/]*/" + job + "-|/xcode-stag[e]/" + job + "/'; true",
+                            nullptr, 30000);
+    }).detach();
+    return true;
 }
 
 InstallStatus AppInstaller::status() const {
@@ -234,7 +250,7 @@ void AppInstaller::fail(const std::string& error) {
     st_.error = error;
 }
 
-void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin, bool xcode_license, bool ios_platform) {
+void AppInstaller::run(uint64_t job, std::string path, bool open_after, bool builtin, bool xcode_license, bool ios_platform) {
     struct Release { std::atomic<bool>& b; ~Release() { b.store(false); } } release{busy_};
     std::error_code ec;
     fs::path source;
@@ -250,10 +266,11 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
     if (!runtime_.ensure_running(err)) { fail("The macOS runtime couldn't start: " + err); return; }
     if (!was_running || !streamer_.watching()) streamer_.kick();
     bool up = false;
-    for (int i = 0; i < 120 && !up; ++i) {
+    for (int i = 0; i < 120 && !up && !cancel_.load(); ++i) {
         up = streamer_.guest_exec("true", nullptr, 15000) == 0;
         if (!up) Sleep(2000);
     }
+    if (cancel_.load()) { fail(kCancelled); return; }
     if (!up) { fail("The macOS runtime didn't respond. Try again in a minute."); return; }
 
     // Hermit 0.3.0: ~/Library/Caches/Hermit (made here on an older guest), else Hermit's folder.
@@ -270,6 +287,17 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
         // On stdin, so Unicode app names arrive unchanged (ssh is started through the ANSI API).
         install_cmd = "set -- --builtin " + guest_shell_quote(path) + " " + guest_shell_quote(home + "/icons") + "\n";
     } else {
+    // M-28.1, M-28.5: every Xcode (.xip, or an Xcode.app in a .dmg or .zip) goes from
+    // wsm-install.sh to hermit-xcode-root.sh: root unpacks it into its own stage, checks Apple's
+    // signature there, runs the licence and first launch from there and moves it into
+    // /Applications last. Its text travels with the install, never as a file in macOS.
+    std::string xcode_root_sh;
+    {
+        std::ifstream in(root_ + "\\src\\wsm-guest\\agent\\hermit-xcode-root.sh", std::ios::binary);
+        xcode_root_sh.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        std::erase(xcode_root_sh, '\r');
+    }
+    if (xcode_root_sh.empty()) { fail("hermit-xcode-root.sh is missing from this Hermit install."); return; }
     // 2. Copy in. A folder (.app on Windows) is packed first; it can't be copied as one file.
     const std::string display_name = utf8_filename(path);
     set(20, "Copying " + display_name);
@@ -285,10 +313,10 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
         if (run_hidden_w(cmd, 10 * 60 * 1000) != 0) { fail("The app folder couldn't be packed for copying."); return; }
         tmp_pack = narrow_utf8(pack);
         local = fs::path(pack).string();
-        remote_name = safe_remote_name(display_name) + ".tar";
+        remote_name = std::to_string(job) + "-" + safe_remote_name(display_name) + ".tar";
     } else if (ascii_only(source.wstring())) {
         local = source.string();
-        remote_name = safe_remote_name(display_name);
+        remote_name = std::to_string(job) + "-" + safe_remote_name(display_name);
     } else {
         // scp gets an ANSI command line: hand it an ASCII name for the same file. A hard link
         // costs nothing on the same volume; elsewhere the file is copied once.
@@ -301,7 +329,7 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
         }
         tmp_pack = narrow_utf8(staged);
         local = fs::path(staged).string();
-        remote_name = safe_remote_name(display_name);
+        remote_name = std::to_string(job) + "-" + safe_remote_name(display_name);
     }
     // Review M-27.5: macOS installs only root's copy of the file, and only with this SHA-256.
     std::string sha;
@@ -318,32 +346,52 @@ void AppInstaller::run(uint64_t, std::string path, bool open_after, bool builtin
     bool copied = streamer_.copy_to_guest(local, inbox + "/" + remote_name);
     if (!tmp_pack.empty()) fs::remove(fs::path(widen(tmp_pack, CP_UTF8)), ec);
     if (!copied) { fail("The file couldn't be copied into the macOS runtime."); return; }
+    if (cancel_.load()) {
+        streamer_.guest_exec("rm -f ~/" + inbox + "/" + remote_name, nullptr, 20000);
+        fail(kCancelled); return;
+    }
 
     // 3. Install inside macOS.
     set(45, "Installing");
-    // P4 X1: the Xcode licence consent travels as environment (wsm-install.sh's xcode_first_launch).
+    // P4 X1: the Xcode licence consent travels as environment (hermit-xcode-root.sh's licence step).
     install_cmd = "export HERMIT_INSTALL_SHA256=" + sha + "\nexport HERMIT_INSTALL_SIZE=" + std::to_string(size.QuadPart) + "\n" +
+                  "export HERMIT_JOB=" + std::to_string(job) + "\n" +
                   std::string(xcode_license ? "export WSM_XCODE_LICENSE=accept\n" : "") +
-                  (xcode_license && ios_platform ? "export WSM_XCODE_IOS=1\n" : "") +
+                  "HERMIT_XCODE_ROOT_SH=" + guest_shell_quote(xcode_root_sh) + "\n" +
                   "set -- " + guest_shell_quote(home + "/inbox/" + remote_name) + " " + guest_shell_quote(home + "/icons") + "\n";
     remove_after = "rm -f ~/" + inbox + "/" + guest_shell_quote(remote_name);   // as the user, its own file
     }
     struct Found { std::string id, name, ver, app, png; };
     std::vector<Found> found;
-    std::string last_error;
+    std::string last_error, xcode_src;
+    int percent = 60;
+    const auto on_line = [&](const std::string& line) {
+        if (line.rfind("STAGE ", 0) == 0) set(percent, line.substr(6));
+        else if (line.rfind("ERROR ", 0) == 0) last_error = line.substr(6);
+        else if (line.rfind("XCODE ", 0) == 0) xcode_src = line.substr(6);
+        else if (line.rfind("APP ", 0) == 0) {
+            auto f = split(line.substr(4), '\t');
+            if (f.size() >= 5 && !f[0].empty()) found.push_back({f[0], f[1], f[2], f[3], f[4]});
+        }
+    };
+    // Xcode: unpacking a .xip, ditto and its first-launch setup
+    const auto run_guest = [&](const std::string& cmd) { return streamer_.guest_exec(cmd, nullptr, kAppInstallTimeoutMs, on_line); };
     // 0.3.2: as root, over Hermit's privileged login; the script runs its user steps as the macOS user.
-    int rc = streamer_.root_script(
-        "wsm-install.sh", install_cmd,
-        nullptr, kAppInstallTimeoutMs,   // Xcode: unpacking a .xip, ditto and its first-launch setup
-        [&](const std::string& line) {
-            if (line.rfind("STAGE ", 0) == 0) set(60, line.substr(6));
-            else if (line.rfind("ERROR ", 0) == 0) last_error = line.substr(6);
-            else if (line.rfind("APP ", 0) == 0) {
-                auto f = split(line.substr(4), '\t');
-                if (f.size() >= 5 && !f[0].empty()) found.push_back({f[0], f[1], f[2], f[3], f[4]});
-            }
-        });
+    const auto run_install = [&](const std::string& prelude) {
+        return streamer_.root_script("wsm-install.sh", prelude, nullptr, kAppInstallTimeoutMs, on_line);
+    };
+    int rc = run_install(install_cmd);
     if (!remove_after.empty()) streamer_.guest_exec(remove_after, nullptr, 20000);
+    if (rc == 0 && !xcode_src.empty() && !cancel_.load() && xcode_license && ios_platform) {
+        // As the user, like before; its PID lets cancel() stop only this download.
+        percent = 80;
+        set(percent, "Downloading the iOS platform for Xcode (several GB)");
+        const std::string pid = "~/" + cache + "/xcode-" + std::to_string(job) + ".pid";
+        if (run_guest("xcodebuild -downloadPlatform iOS -architectureVariant universal >/dev/null 2>&1 & echo $! > " + pid +
+                      "; wait $!; rc=$?; rm -f " + pid + "; exit $rc") != 0 && !cancel_.load())
+            set(percent, "The iOS platform download failed; run: xcodebuild -downloadPlatform iOS -architectureVariant universal");
+    }
+    if (cancel_.load()) { fail(kCancelled); return; }   // a finished Xcode joins the library by the app sync
     if (rc != 0 || found.empty()) {
         const std::string why = install_failure_reason(rc, last_error);
         fail(std::string(builtin ? "Couldn't add " : "Couldn't install ") +

@@ -22,6 +22,7 @@
 #include "wsm/runtime_host.hpp"
 #include "wsm/window_streamer.hpp"
 #include "wsm/app_installer.hpp"
+#include "wsm/xcode_xip.hpp"
 #include "wsm/diagnostic_output.hpp"
 #include "wsm/reims_contract.hpp"
 #include "wsm/log_file.hpp"
@@ -584,6 +585,16 @@ int main() {
             if (!streamer.watching() || streamer.setup_active() || installer.busy() ||
                 !std::filesystem::exists(runtime.current().ready_marker()))
                 continue;
+            // 0.3.2: an Xcode chosen in the setup wizard installs once macOS is set up (in the
+            // background, licence accepted as upstream WSM does, with the iOS platform).
+            if (!provisioner.busy()) {
+                if (const auto xip = wsm::runtime::take_pending_xcode(runtime.current().config_dir()); !xip.empty()) {
+                    // I-28.4: the file may have changed since the wizard checked it.
+                    if (const auto c = wsm::runtime::check_xcode_file(xip, wsm_root); c.ok) installer.start(xip, false, true, true);
+                    else wsm::runtime::append_log(wsm_root + "\\logs\\runtime.log", "Xcode from setup not installed: " + c.error + "\n");
+                    continue;
+                }
+            }
             struct ScanActivity {
                 std::atomic<bool>& busy;
                 explicit ScanActivity(std::atomic<bool>& b) : busy(b) { busy.store(true); }

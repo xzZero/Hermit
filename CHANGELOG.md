@@ -1,5 +1,45 @@
 # Changelog
 
+## 1.0.0
+
+User notes: [docs/release/1.0.0-notes.md](docs/release/1.0.0-notes.md).
+
+Hermit 1.0.0 is the first stable release.
+
+### Changes
+
+- Updates now offer stable releases only: Settings > General > **Include pre-releases** is off by
+  default (`runtime\config\update-prereleases-on` turns it on; a 0.3.x `update-prereleases-off`
+  marker is ignored). Turn it on for test versions.
+
+### Features
+
+- Setup and Settings > Developer: **Install Xcode for iOS development** (off by default) from the
+  user's own Xcode `.xip`. hermitd checks it first (`POST /api/xcode/check`: a xar archive, Xcode
+  26 or earlier by Apple's file name, free space on the runtime drive). A choice made before macOS
+  is set up waits in `<instance config>\xcode-pending` and starts once the runtime is ready
+  (`/api/xcode/install`, `/api/xcode/status`, `/api/xcode/cancel`). Root (`hermit-xcode-root.sh`,
+  sent inline to `/bin/sh` under `env -i`) unpacks the .xip into a root-only stage, checks the
+  whole bundle with `codesign --deep` there, runs xcodebuild's licence and first-launch steps from
+  there, and moves Xcode into `/Applications` last. A .xip on another computer is refused, and a
+  waiting choice is checked again when it starts. Cancel stops only that job's xip, copy and iOS
+  platform download.
+- Xcode from a `.dmg` or `.zip` (Manager drop-in) takes the same root path as a `.xip`: root's own
+  copy of the file, the app copied into the root-only stage, Apple's signature, licence and first
+  launch there, `/Applications` last. It no longer uses the macOS user's sudo or runs xcodebuild
+  from `/Applications`. `hmt --xcode-install` goes through hermitd's Xcode check
+  (`/api/xcode/install`) and refuses a .xip on another computer before it opens it.
+
+### Fixes
+
+- Keyboard: Volume Up and Volume Down work in macOS. QEMU's USB keyboard sent them on the
+  keyboard page (0x80/0x81), which macOS ignores; the new `qemu-hid-consumer-volume.patch` gives
+  it a second HID interface, Consumer Control, that sends Volume Increment/Decrement. The boot
+  keyboard interface keeps its descriptors and reports. QEMU is re-pinned.
+- Keyboard: a key held while macOS starts (setup's Cmd+R for Recovery) no longer stays held
+  afterwards. QEMU's USB keyboard queued every repeat of a held key, so its queue filled and the
+  release was dropped; `qemu-hid-held-keys.patch` queues a held key's down only once.
+
 ## 0.3.3
 
 User notes: [docs/release/0.3.3-notes.md](docs/release/0.3.3-notes.md).

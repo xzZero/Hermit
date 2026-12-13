@@ -299,7 +299,9 @@ Updater::Updater(std::string wsm_root, UpdaterIo io) : root_(std::move(wsm_root)
     std::error_code ec;
     st_.current = kWsmVersion;
     st_.auto_check = !fs::exists(config("update-check-off"), ec);
-    st_.prereleases = !fs::exists(config("update-prereleases-off"), ec);
+    // Since 1.0.0 pre-releases are opt-in: only "update-prereleases-on" turns them on. A leftover
+    // "update-prereleases-off" from 0.3.x means off, which is the default now, so it is ignored.
+    st_.prereleases = fs::exists(config("update-prereleases-on"), ec);
     std::string skipped;
     std::ifstream(config("update-skip")) >> skipped;
     if (valid_release_tag("v" + skipped)) st_.skipped = skipped;
@@ -368,9 +370,9 @@ bool Updater::set_auto_check(bool on) {
 
 bool Updater::set_prereleases(bool on) {
     std::error_code ec;
-    const std::string marker = config("update-prereleases-off");
+    const std::string marker = config("update-prereleases-on");
     fs::create_directories(root_ + "\\runtime\\config", ec);
-    const bool ok = on ? (fs::remove(marker, ec), !fs::exists(marker, ec)) : static_cast<bool>(std::ofstream(marker) << "off\n");
+    const bool ok = on ? static_cast<bool>(std::ofstream(marker) << "on\n") : (fs::remove(marker, ec), !fs::exists(marker, ec));
     if (ok) { std::lock_guard<std::mutex> l(mu_); st_.prereleases = on; evaluate_locked(); }
     return ok;
 }

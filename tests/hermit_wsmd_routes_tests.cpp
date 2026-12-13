@@ -14,6 +14,7 @@
 #include "wsm/usb_passthrough.hpp"
 #include "wsm/vm_paths.hpp"
 #include "wsm/wsmd_routes.hpp"
+#include "wsm/xcode_xip.hpp"
 
 #include <winsock2.h>
 #include <afunix.h>
@@ -340,12 +341,13 @@ static int run(const std::filesystem::path& root_path, const std::filesystem::pa
     CHECK(upd.status == 409 && nlohmann::json::parse(upd.body).at("error") == "Hermit is up to date.");
     // L-115: update settings and "Skip this version" (no network: nothing is checked here).
     const auto update_status = [&] { return nlohmann::json::parse(router.dispatch(req("GET", "/api/update/status", H)).body); };
-    CHECK(update_status().at("auto_check") == true && update_status().at("prereleases") == true);
+    CHECK(update_status().at("auto_check") == true && update_status().at("prereleases") == false);   // 1.0.0
     CHECK(router.dispatch(req("POST", "/api/update/settings", with(H, json_ct), R"({"auto_check":false,"prereleases":false})")).status == 200);
     CHECK(update_status().at("auto_check") == false && update_status().at("prereleases") == false);
     CHECK(std::filesystem::exists(root_path / "runtime" / "config" / "update-check-off"));
     CHECK(router.dispatch(req("POST", "/api/update/settings", with(H, json_ct), R"({"auto_check":true,"prereleases":true})")).status == 200);
     CHECK(update_status().at("auto_check") == true && update_status().at("prereleases") == true);
+    CHECK(std::filesystem::exists(root_path / "runtime" / "config" / "update-prereleases-on"));
     CHECK(router.dispatch(req("POST", "/api/update/settings", with(H, json_ct), R"({"auto_check":"no"})")).status == 400);
     CHECK(router.dispatch(req("POST", "/api/update/settings", with(H, json_ct), "{}")).status == 400);
     CHECK(router.dispatch(req("POST", "/api/update/skip", with(H, json_ct), R"({"version":"0.3.1-rc1"})")).status == 200);
@@ -1175,6 +1177,73 @@ static int run(const std::filesystem::path& root_path, const std::filesystem::pa
         settle();
         const auto st = nlohmann::json::parse(installer.status_json());
         CHECK(st.at("accept_xcode_license") == false && st.at("ios_platform") == true);
+    }
+    {   // 0.3.2 "Install Xcode for iOS development": the check, the choice kept until macOS is set
+        // up (this runtime is not ready), its status and its cancel. Nothing reaches macOS here.
+        const auto dir = root_path / "downloads";
+        fs::create_directories(dir);
+        const auto xip = [&](const char* name, const std::string& head) {
+            const auto p = dir / name;
+            std::ofstream(p, std::ios::binary) << head << std::string(60, 'x');
+            return nlohmann::json{{"path", p.string()}}.dump();
+        };
+        const auto good = xip("Xcode_26.6_Universal.xip", "xar!");
+        int code = 0;
+        nlohmann::json c;
+        const auto post = [&](const char* path, const std::string& body) {
+            const auto r = router.dispatch(req("POST", path, with(H, json_ct), body));
+            code = r.status;
+            c = nlohmann::json::parse(r.body);
+        };
+        // Not set up here: an earlier block marks the default runtime ready; set that aside.
+        const auto ready = runtime.current().ready_marker(), held = fs::path(ready.string() + ".held");
+        const bool was_ready = fs::exists(ready);
+        if (was_ready) fs::rename(ready, held);
+        post("/api/xcode/check", good);
+        CHECK(code == 200 && c.at("ok") == true && c.at("version") == "26.6");
+        CHECK(c.at("need_bytes").get<uint64_t>() > 10'000'000'000ull && c.at("free_bytes").get<uint64_t>() > 0);
+        post("/api/xcode/check", xip("Xcode_27.2.xip", "xar!"));
+        CHECK(code == 200 && c.at("ok") == false && c.at("error").get<std::string>().find("only on Apple silicon") != std::string::npos);
+        post("/api/xcode/check", xip("Xcode_26.6.xip", "<htm"));
+        CHECK(c.at("ok") == false && c.at("error").get<std::string>().find("not a complete .xip") != std::string::npos);
+        post("/api/xcode/check", nlohmann::json{{"path", (dir / "Xcode_26.5.xip").string()}}.dump());
+        CHECK(c.at("ok") == false && c.at("error").get<std::string>().find("couldn't be found") != std::string::npos);
+        CHECK(router.dispatch(req("POST", "/api/xcode/check", with(H, json_ct), "{}")).status == 400);
+        post("/api/xcode/check", nlohmann::json{{"path", "\\\\nas\\share\\Xcode_26.6_Universal.xip"}}.dump());   // I-28.3
+        CHECK(c.at("ok") == false && c.at("error").get<std::string>().find("on another computer") != std::string::npos);
+
+        // xcode_refused_is_not_kept
+        const auto pending = wsm::runtime::xcode_pending_file(runtime.current().config_dir());
+        post("/api/xcode/install", xip("Xcode_27.3_Release_Candidate.xip", "xar!"));
+        CHECK(code == 400 && c.at("ok") == false && c.at("error").get<std::string>().find("Choose Xcode 26 or earlier") != std::string::npos);
+        CHECK(!fs::exists(pending) && !installer.busy());
+
+        // xcode_chosen_before_setup_waits_for_macos
+        post("/api/xcode/install", good);
+        CHECK(code == 200 && c.at("ok") == true && c.at("pending") == true && !installer.busy());
+        {
+            std::ifstream in(pending, std::ios::binary);
+            std::string line;
+            std::getline(in, line);
+            CHECK(line == (dir / "Xcode_26.6_Universal.xip").string());
+        }
+        auto s = nlohmann::json::parse(router.dispatch(req("GET", "/api/xcode/status", H)).body);
+        CHECK(s.at("pending") == "Xcode_26.6_Universal.xip" && s.contains("install"));
+
+        // xcode_cancel_drops_the_waiting_choice
+        post("/api/xcode/cancel", "{}");
+        CHECK(code == 200 && c.at("ok") == true && !fs::exists(pending));
+        s = nlohmann::json::parse(router.dispatch(req("GET", "/api/xcode/status", H)).body);
+        CHECK(s.at("pending") == "");
+        post("/api/xcode/cancel", "{}");
+        CHECK(code == 200 && c.at("ok") == false);   // nothing to cancel
+
+        const Headers guest = {{"host", "10.0.2.2:" + std::to_string(wsm::product::kApiPort)},
+                               {"authorization", "Bearer " + token}, {"content-type", "application/json"}};
+        for (const char* p : {"/api/xcode/check", "/api/xcode/install", "/api/xcode/cancel", "/api/dialog/pick-xcode"})
+            CHECK(router.dispatch(req("POST", p, guest, good)).status == 403);
+        CHECK(router.dispatch(req("GET", "/api/xcode/status", guest)).status == 403);
+        if (was_ready) fs::rename(held, ready);
     }
     const auto wait_for = [&](const wsm::http::HttpResponse& started) {
         nlohmann::json t;

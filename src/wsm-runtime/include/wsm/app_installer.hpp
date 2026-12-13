@@ -29,7 +29,7 @@ struct InstallStatus {
     bool ok = false;
     bool opens = true;               // the app is opened afterwards (false: added quietly)
     bool accept_xcode_license = true; // P4 X1: wsm-install.sh gets WSM_XCODE_LICENSE=accept
-    bool ios_platform = false;        // and WSM_XCODE_IOS=1
+    bool ios_platform = false;        // and the iOS platform afterwards, as the macOS user
     int percent = 0;
     std::string stage;               // user-facing, e.g. "Installing CotEditor"
     std::string error;               // user-facing on failure
@@ -52,6 +52,10 @@ public:
     uint64_t start_builtin(const std::string& guest_app_path, bool open_after = true);
     InstallStatus status() const;
     bool busy() const { return busy_.load(); }
+    // 0.3.2: stops the running install. A copy into macOS finishes first; in macOS, xip, the
+    // copy into /Applications and the iOS platform download are stopped, and the job ends with
+    // "The install was cancelled.". Returns at once; false when nothing runs.
+    bool cancel();
     std::string status_json() const;
 
 private:
@@ -68,6 +72,7 @@ private:
     mutable std::mutex mu_;
     InstallStatus st_;
     std::atomic<bool> busy_{false};
+    std::atomic<bool> cancel_{false};
     std::atomic<uint64_t> next_job_{1};
     std::thread worker_;
 };

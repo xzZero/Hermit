@@ -11,76 +11,71 @@ trap cleanup EXIT
 sed -n '/^# >>> sh-testable/,/^# <<< sh-testable/p' "$1" > "$base/part.sh"
 fail=0
 check() { "$@" || { echo "FAIL ($case): $*"; fail=1; }; }
-grep -q '^xcode_first_launch()' "$base/part.sh" || { echo "FAIL: no xcode_first_launch in the sh-testable part"; exit 1; }
+# Review (after #27/#28): Xcode from a .dmg or .zip went through install_app and
+# xcode_first_launch: copied into /Applications (which the admin user can write), then root ran
+# xcodebuild from there. Now every Xcode (.xip, .dmg, .zip) goes to hermit-xcode-root.sh: root's
+# own copy (take_input) or the app root unpacked, checked and first launched in root's stage.
+check_case() { case=$1; shift; check "$@"; }
+check_case no-first-launch test "$(grep -c '^xcode_first_launch()\|xcodebuild -license\|xcodebuild -runFirstLaunch' "$1")" = 0
+check_case no-intel-runnable test "$(grep -c '^intel_runnable()' "$1")" = 0
+grep -q '^xcode_root()' "$base/part.sh" || { echo "FAIL: no xcode_root in the sh-testable part"; exit 1; }
+grep -q '^is_xcode()' "$base/part.sh" || { echo "FAIL: no is_xcode in the sh-testable part"; exit 1; }
+# The zsh part sends each Xcode there: from a folder (an opened .dmg or an unpacked .zip) and a .xip.
+check_case routes-dir grep -q 'is_xcode "\$a"' "$1"
+check_case routes-xip grep -q '\*\.xip) *xcode_root "\$x"' "$1"
 
-mkdir -p "$base/bin" "$base/Xcode.app/Contents/Developer/usr/bin" "$base/Xcode.app/Contents/MacOS"
-for t in sudo xcode-select dseditgroup lipo; do
-    printf '#!/bin/sh\nprintf "%%s\\n" "%s $*" >> "$LOG"\n' "$t" > "$base/bin/$t"
-done
-printf 'while :; do case $1 in -n|-H) shift ;; -u) shift 2 ;; *) break ;; esac; done\nexec "$@"\n' >> "$base/bin/sudo"
-printf 'echo "$LIPO_ARCHS"\n' >> "$base/bin/lipo"
-printf '#!/bin/sh\nprintf "%%s\\n" "xcodebuild $*" >> "$LOG"\n' > "$base/Xcode.app/Contents/Developer/usr/bin/xcodebuild"
-chmod +x "$base/bin/"* "$base/Xcode.app/Contents/Developer/usr/bin/xcodebuild"
-# /usr/sbin/DevToolsSecurity and /usr/libexec/PlistBuddy are absolute paths: missing here, harmless.
+mkdir -p "$base/bin" "$base/work/Xcode.app/Contents"
+printf '#!/bin/sh\ncase "$2" in *Identifier*) echo "$BUNDLE_ID" ;; esac\n' > "$base/PlistBuddy"; chmod +x "$base/PlistBuddy"
+# The root script hermitd sends: logs its name, arguments and what it inherited, prints its XCODE line.
+root_sh=$(cat <<EOF
+printf '%s\n' "\$0 \$*" >> '$base/root.log'
+printf '%s\n' "env=\${SECRET-none} path=\$PATH" >> '$base/root.log'
+[ ! -e '$base/root.fail' ] || { echo "ERROR Xcode.app is not signed by Apple" >&2; exit 1; }
+printf 'XCODE /Applications/%s\n' "\${1##*/}"
+EOF
+)
 
-# run <case> <WSM_XCODE_LICENSE> <WSM_XCODE_IOS> <function> <args...>
-run() {
-    case=$1; shift
-    LOG=$base/$case.log; : > "$LOG"
-    out=$(PATH="$base/bin:$PATH" LOG="$LOG" WSM_XCODE_LICENSE="$1" WSM_XCODE_IOS="$2" LIPO_ARCHS="${LIPO_ARCHS-}" \
-          sh -c '. "$0"; stage() { echo "STAGE $*" >&2; }; "$@"' "$base/part.sh" "${@:3}" 2>&1)
+# xroot <case> <licence> [VAR=value...]: runs xcode_root, prints the app it reports.
+xroot() {
+    case=$1; licence=$2; shift 2
+    : > "$base/root.log"
+    out=$(env SECRET=leak HERMIT_XCODE_ROOT_SH="$root_sh" HERMIT_USER=wsm HERMIT_JOB=7 WSM_XCODE_LICENSE="$licence" "$@" \
+          sh -c '. "$0"; xcode_root "$1" && echo "APPVAR=$xcode_app"' "$base/part.sh" "$base/work/Xcode.app" 2>&1)
     rc=$?
 }
+xroot accept accept
+check test "$rc" = 0
+check grep -qx "hermit-xcode-root.sh $base/work/Xcode.app 7 wsm accept" "$base/root.log"
+check grep -qx 'env=none path=/usr/bin:/bin:/usr/sbin:/sbin' "$base/root.log"   # env -i, a system PATH
+check grep -qx 'XCODE /Applications/Xcode.app' <<< "$out"
+check grep -qx 'APPVAR=/Applications/Xcode.app' <<< "$out"
+xroot no-licence ""
+check grep -qx "hermit-xcode-root.sh $base/work/Xcode.app 7 wsm no" "$base/root.log"
+touch "$base/root.fail"
+xroot refused accept
+check test "$rc" != 0
+check grep -q '^ERROR Xcode.app is not signed by Apple' <<< "$out"
+check test "$(grep -c '^XCODE\|^APPVAR' <<< "$out")" = 0
+rm -f "$base/root.fail"
+xroot no-script accept HERMIT_XCODE_ROOT_SH=
+check test "$rc" != 0
+check test ! -s "$base/root.log"
+check grep -q '^ERROR ' <<< "$out"
 
-# xcode_license_only_when_asked
-run none "" "" xcode_first_launch "$base/Xcode.app"
-check grep -q "^xcode-select -s $base/Xcode.app/Contents/Developer" "$LOG"
-check test "$(grep -c -- '-license\|-runFirstLaunch\|-downloadPlatform' "$LOG")" = 0
-check grep -q 'STAGE Xcode is installed. Open it once in macOS to accept its licence.' <<< "$out"
-
-run accept accept "" xcode_first_launch "$base/Xcode.app"
-check grep -qx 'xcodebuild -license accept' "$LOG"
-check grep -qx 'xcodebuild -runFirstLaunch' "$LOG"
-check test "$(grep -c -- '-downloadPlatform' "$LOG")" = 0
-
-run ios accept 1 xcode_first_launch "$base/Xcode.app"
-check grep -qx 'xcodebuild -downloadPlatform iOS -architectureVariant universal' "$LOG"
-check test "$(grep -c '^sudo .*-downloadPlatform' "$LOG")" = 0   # as the user, not root
-
-run ios-no-consent "" 1 xcode_first_launch "$base/Xcode.app"
-check test "$(grep -c -- '-downloadPlatform\|-license' "$LOG")" = 0
-
-# 0.3.2: hermitd runs the install as root (its privileged login); the iOS platform still
-# downloads as the macOS user, and the licence steps run as root without sudo's help.
-printf '#!/bin/sh\necho 0\n' > "$base/bin/id"; chmod +x "$base/bin/id"
-run ios-as-root accept 1 xcode_first_launch "$base/Xcode.app"
-check grep -qx "sudo -n -u wsm -H $base/Xcode.app/Contents/Developer/usr/bin/xcodebuild -downloadPlatform iOS -architectureVariant universal" "$LOG"
-check grep -qx 'xcodebuild -downloadPlatform iOS -architectureVariant universal' "$LOG"
-check grep -qx 'xcodebuild -license accept' "$LOG"
-rm -f "$base/bin/id"
-
-# host_gone (P7-S1): the host's ssh timeout closes the script's stdout/stderr while ditto runs.
-# The next STAGE line must not kill the script (SIGPIPE) before Xcode's first-launch steps.
-# The writer first fills the pipe until a write fails, so the reader is surely gone (no sleep).
-case=host_gone; LOG=$base/$case.log; : > "$LOG"
-PATH="$base/bin:$PATH" LOG="$LOG" WSM_XCODE_LICENSE=accept WSM_XCODE_IOS=1 sh -c '
+# host_gone (P7-S1): the host's ssh timeout closes the script's stdout/stderr while it runs. The
+# next write must not kill the script (SIGPIPE) before root's Xcode step has run.
+case=host_gone; : > "$base/root.log"
+HERMIT_XCODE_ROOT_SH="$root_sh" HERMIT_JOB=7 WSM_XCODE_LICENSE=accept sh -c '
     (trap "" PIPE; while printf x >&2 2>/dev/null; do :; done)
-    . "$0"; stage() { echo "STAGE $*" >&2; }; xcode_first_launch "$1"' "$base/part.sh" "$base/Xcode.app" 2>&1 | true
-check grep -qx 'xcodebuild -runFirstLaunch' "$LOG"
-check grep -qx 'xcodebuild -downloadPlatform iOS -architectureVariant universal' "$LOG"
-check grep -q '^dseditgroup -o edit -a wsm -t user _developer' "$LOG"
+    . "$0"; echo "STAGE still here" >&2; xcode_root "$1"' "$base/part.sh" "$base/work/Xcode.app" 2>&1 | true
+check grep -qx "hermit-xcode-root.sh $base/work/Xcode.app 7 wsm accept" "$base/root.log"
 
-# intel_runnable: Apple silicon only refused (Xcode 27 may be), universal and unknown pass.
-printf '#!/bin/sh\necho Xcode\n' > "$base/PlistBuddy"; chmod +x "$base/PlistBuddy"
+# is_xcode: Apple's Xcode by its bundle id, nothing else.
 export WSM_PLISTBUDDY=$base/PlistBuddy
-LIPO_ARCHS='arm64' run armonly "" "" intel_runnable "$base/Xcode.app"
-check test "$rc" = 1
-check grep -q "^ERROR Xcode.app is built only for Apple silicon Macs (arm64)" <<< "$out"
-check grep -qx "lipo -archs $base/Xcode.app/Contents/MacOS/Xcode" "$LOG"
-LIPO_ARCHS='x86_64 arm64' run universal "" "" intel_runnable "$base/Xcode.app"
-check test "$rc" = 0
-LIPO_ARCHS='' run unknown "" "" intel_runnable "$base/Xcode.app"
-check test "$rc" = 0
+case=is-xcode; BUNDLE_ID=com.apple.dt.Xcode sh -c '. "$0"; is_xcode "$1"' "$base/part.sh" "$base/work/Xcode.app"
+check test "$?" = 0
+case=not-xcode; BUNDLE_ID=com.example.Xcode sh -c '. "$0"; is_xcode "$1"' "$base/part.sh" "$base/work/Xcode.app"
+check test "$?" = 1
 # Review M-27.5: root installs only its own copy of the user's file: a plain file (no link), in
 # root's work folder, with the SHA-256 hermitd sent. A swapped or changed file is refused.
 check grep -q '^take_input()' "$base/part.sh"

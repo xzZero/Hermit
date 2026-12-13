@@ -5,7 +5,9 @@
 const API = location.origin;
 const pane = document.getElementById("pane");
 const steps = ["welcome", "runtime", "review", "install"];
-const S = { step: "welcome", runtime: "full", accepted: false, env: null, timer: null, shown: 0 };
+// xcodeOn: "Install Xcode for iOS development" (0.3.2, off by default); xcode: the checked .xip
+// {path, name, version, need_bytes}; xcodeError: why the chosen file was refused.
+const S = { step: "welcome", runtime: "full", accepted: false, env: null, timer: null, shown: 0, xcodeOn: false, xcode: null, xcodeError: "" };
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 // The Manager's theme (UI-2, UI-B): light or dark, the style and the accent, as app.js applyTheme sets them.
@@ -128,7 +130,9 @@ const VIEWS = {
     S.env = S.env || await api("/api/setup/plan");
     const e = S.env || {};
     const reuse = e.reuse_installer;
-    const lowSpace = typeof e.free_bytes === "number" && e.free_bytes < (e.disk_needed_bytes || 40e9);
+    const xcodeNeed = S.xcodeOn && S.xcode ? S.xcode.need_bytes : 0;
+    const needed = (e.disk_needed_bytes || 40e9) + xcodeNeed;
+    const lowSpace = typeof e.free_bytes === "number" && e.free_bytes < needed;
     const whpxUnavailable = e.whpx_ready === false;
     const pathTooLong = e.socket_path_ok === false;
     const DRIVE_KIND = { nvme: "NVMe SSD (fast)", ssd: "SSD (fast)", hdd: "Hard disk (slow)", usb: "USB drive (slow)" };
@@ -147,10 +151,16 @@ const VIEWS = {
       <div id="drive-speed"></div>
       <p class="fine" id="storage-path"></p>
       <button class="btn quiet" id="choose-storage" type="button">Choose storage location…</button>
+      <div class="xcode-opt">
+        <label class="check"><input type="checkbox" id="xcode-on" /> Install Xcode for iOS development</label>
+        <p class="fine" id="xcode-info" role="status" aria-live="polite"></p>
+        <button class="btn quiet" id="xcode-pick" type="button">Choose Xcode .xip…</button>
+      </div>
       <p class="lede">Takes about ${e.minutes || 45} minutes. Keep using your PC meanwhile; keep it plugged in and awake.</p>
       <p class="fine">By selecting Install you agree to Apple's
         <a href="https://www.apple.com/legal/sla/" target="_blank" rel="noopener">macOS Software License Agreement</a>.
         Hermit downloads macOS directly from Apple and never redistributes it.</p>`;
+    syncXcode();
     document.getElementById("storage-path").textContent = `Runtime storage: ${e.storage_path || e.drive || "Default location"}`;
     if (e.drive_kind === "hdd" || e.drive_kind === "usb") {
       // macOS installs and runs from many small reads and writes: on a hard disk or USB drive
@@ -189,7 +199,7 @@ const VIEWS = {
     }
     if (lowSpace) {
       const warning = document.createElement("div"); warning.className = "err";
-      warning.textContent = `There isn't enough free space on ${e.drive || "this drive"}: setup needs about ${gb(e.disk_needed_bytes || 40e9)} and ${gb(e.free_bytes || 0)} is free. Free some space or choose another storage location.`;
+      warning.textContent = `There isn't enough free space on ${e.drive || "this drive"}: setup needs about ${gb(needed)}${xcodeNeed ? " with Xcode" : ""} and ${gb(e.free_bytes || 0)} is free. Free some space or choose another storage location.`;
       pane.appendChild(warning);
     }
     if (pathTooLong) {
@@ -197,7 +207,8 @@ const VIEWS = {
       warning.textContent = e.socket_problem || "The Hermit data folder path is too long for the runtime's control socket. Choose a shorter folder with \"Choose storage location…\".";
       pane.appendChild(warning);
     }
-    foot(["Install", (event) => { S.accepted = true; startInstall(event.currentTarget); }, true, lowSpace || whpxUnavailable || pathTooLong],
+    foot(["Install", (event) => { S.accepted = true; startInstall(event.currentTarget); }, true,
+          lowSpace || whpxUnavailable || pathTooLong || (S.xcodeOn && !S.xcode)],
          ...(whpxUnavailable ? [["Check again", async () => { S.env = null; await go("review"); }]] : []),
          ["Back", () => go("runtime")]);
   },
@@ -217,6 +228,10 @@ const VIEWS = {
       </div>
       <div class="detail" id="detail"></div>
       <div id="err"></div>`;
+    if (S.xcodeNote) {
+      const note = document.createElement("div"); note.className = "warn"; note.textContent = S.xcodeNote;
+      pane.appendChild(note);
+    }
     S.shown = 0;
     addCancel();
     poll();
@@ -246,6 +261,11 @@ const VIEWS = {
       </div>
       <h2>You're all set</h2>
       <p class="lede">The macOS runtime is ready. Open any .dmg, .pkg or .zip, or drop it on Hermit, and it installs with an icon on your Desktop.</p>`;
+    if (S.xcodeOn && S.xcode && !S.xcodeNote) {
+      const p = document.createElement("p"); p.className = "lede";
+      p.textContent = `Xcode ${S.xcode.version} now installs in the background. Follow it in Settings > Developer.`;
+      pane.appendChild(p);
+    }
     foot(["Open Hermit", () => (location.href = "/"), true]);
   },
 };
@@ -269,6 +289,31 @@ async function checkAccess(report) {
     : "Hermit can't check this right now. Wait for macOS to finish starting, then select Check.";
 }
 
+// The review step's Xcode option: off, waiting for a file, refused (why) or the checked file.
+function syncXcode() {
+  const on = document.getElementById("xcode-on"), info = document.getElementById("xcode-info"), pick = document.getElementById("xcode-pick");
+  on.checked = S.xcodeOn;
+  pick.hidden = !S.xcodeOn;
+  info.className = S.xcodeOn && S.xcodeError ? "err" : "fine";
+  info.textContent = !S.xcodeOn
+    ? "Optional. Uses an Xcode .xip you downloaded from developer.apple.com (Xcode 26 or earlier). You can also add it later in Settings > Developer."
+    : S.xcodeError || (S.xcode
+      ? `Xcode ${S.xcode.version} (${S.xcode.name}) installs in the background after macOS is set up, with the iOS Simulator. It needs about ${gb(S.xcode.need_bytes)} more space.`
+      : "Choose the Xcode .xip you downloaded from developer.apple.com.");
+  on.onchange = () => { S.xcodeOn = on.checked; VIEWS.review(); };
+  pick.onclick = async () => {
+    pick.disabled = true;
+    let p; try { p = await apiJob("/api/dialog/pick-xcode"); } catch { p = null; }
+    if (p && p.ok) {
+      let c; try { c = await api("/api/xcode/check", { method: "POST", json: { path: p.path } }); } catch { c = null; }
+      S.xcode = c && c.ok ? { path: p.path, name: p.path.split(/[\\/]/).pop(), version: c.version, need_bytes: c.need_bytes } : null;
+      S.xcodeError = c && c.ok ? "" : (c && c.error) || "Hermit couldn't check that file. Try again.";
+    }
+    pick.disabled = false;
+    await VIEWS.review();
+  };
+}
+
 // The checklist the ring walks through; "at" is the overall percent where each phase starts.
 const PHASES = [
   { name: "Preparing this PC", at: 0 },
@@ -286,7 +331,14 @@ async function startInstall(button) {
   button.disabled = true;
   let r;
   try { r = await api("/api/setup/begin", { method: "POST", json: { runtime: S.runtime, license_accepted: S.accepted } }); } catch { r = null; }
-  if (r && r.ok === true) { go("install"); return; }
+  if (r && r.ok === true) {
+    // The Xcode choice waits in hermitd until macOS is set up; setup goes on if it is refused.
+    if (S.xcodeOn && S.xcode) {
+      let x; try { x = await api("/api/xcode/install", { method: "POST", json: { path: S.xcode.path } }); } catch { x = null; }
+      S.xcodeNote = x && x.ok ? "" : ((x && x.error) || "Hermit couldn't keep the Xcode choice.") + " Install Xcode later in Settings > Developer.";
+    }
+    go("install"); return;
+  }
   button.disabled = false;
   pane.querySelector(".install-error")?.remove();
   const box = document.createElement("div"); box.className = "err install-error"; box.setAttribute("role", "alert");
